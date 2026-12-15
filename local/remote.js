@@ -2,6 +2,7 @@
 const v = require('vscode'),
   path = require('node:path').posix
 const { randomUUID } = require('node:crypto')
+const commandRule = require('./command-rule')
 const jobs = new Map(),
   previews = new Map(),
   limit = 524288
@@ -197,6 +198,8 @@ async function perform({
   id,
   workspace,
   mode = 'ask',
+  requestApproval,
+  commandRules,
   progress = () => {},
 }) {
   const uri = root()
@@ -208,9 +211,18 @@ async function perform({
   })
   const expiry = Date.now() + 210000
   const confirm = async (title, detail) => {
+    const rule = name === 'remote_run' && commandRules && commandRule(detail)
+    const key = rule && JSON.stringify([workspace, rule.key])
+    if (rule && commandRules.has(key)) return
     progress('approval')
     const decision =
-      name === 'remote_write'
+      requestApproval
+        ? requestApproval({
+            ruleLabel: rule?.label,
+            name, title, detail, location: host(uri) + ' · ' + base.path,
+            reason: typeof a.reason === 'string' ? a.reason.slice(0, 240) : '',
+          })
+        : name === 'remote_write'
         ? v.window.showWarningMessage(
             host(uri) + ' · ' + title + ' ' + detail,
             '允许一次',
@@ -232,7 +244,7 @@ async function perform({
       }),
     ]).finally(() => clearTimeout(timer))
     if (
-      choice !== '允许一次' ||
+      (choice !== '允许一次' && !(rule && choice === '允许类似')) ||
       cancelled ||
       Date.now() > expiry ||
       root().toString() !== workspace
@@ -246,6 +258,7 @@ async function perform({
               ? '审批超时'
               : '用户拒绝',
       )
+    if (choice === '允许类似') commandRules.add(key)
     progress('running')
   }
   if (name === 'remote_run') {

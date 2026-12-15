@@ -104,11 +104,11 @@ function install(v, ctx, chat) {
   }
   const item = new v.TreeItem('拖入文件或文件夹，添加到对话')
   item.iconPath = new v.ThemeIcon('attach')
-  item.tooltip = '支持多选。也可以按住 Shift 直接拖入输入框。'
+  item.tooltip = '点击打开聊天输入框的添加菜单，或直接拖入文件和文件夹。'
   item.command = { command: 'remoteBridge.attachFiles', title: '引用文件' }
   ctx.subscriptions.push(
     v.commands.registerCommand('remoteBridge.attachFiles', () =>
-      chat.attach().catch((e) => v.window.showWarningMessage(e.message)),
+      chat.openAddPanel().catch((e) => v.window.showWarningMessage(e.message)),
     ),
     v.window.createTreeView('remoteBridge.drop', {
       treeDataProvider: {

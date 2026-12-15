@@ -1,9 +1,9 @@
 {
   "name": "codex-remote-bridge",
-  "displayName": "Codex Remote Bridge",
+  "displayName": "Codex Remote",
   "publisher": "local-dev",
   "description": "Local Codex chat for Remote SSH projects. Automatically uses the active SSH workspace.",
-  "version": "0.4.15",
+  "version": "0.4.19",
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -25,7 +25,7 @@
       "activitybar": [
         {
           "id": "remoteBridge",
-          "title": "Codex SSH",
+          "title": "Codex Remote",
           "icon": "icon.svg"
         }
       ]
@@ -46,7 +46,7 @@
       ]
     },
     "configuration": {
-      "title": "Codex Remote Bridge",
+      "title": "Codex Remote",
       "properties": {
         "remoteBridge.codexPath": {
           "type": "string",

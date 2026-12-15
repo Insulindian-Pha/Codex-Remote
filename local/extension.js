@@ -13,6 +13,7 @@ class Chat {
   constructor(ctx) {
     this.mode = 'ask'
     this.generation = 0
+    this.commandRules = new Set()
     this.history = new History(ctx.workspaceState)
   }
   showHome(all = false) {
@@ -51,13 +52,35 @@ class Chat {
       this.busy
     )
       return
+    this.commandRules = new Set()
     this.mode = mode
     this.modeWorkspace = info.workspace
     this.post('mode', mode)
   }
-  runTool(req) {
+  finishApproval(id, allowed = false, similar = false) {
+    const pending = this.pendingApproval
+    if (!pending || pending.data.id !== id) return
+    this.pendingApproval = null
+    this.post('approvalClosed', id)
+    const remember = similar && pending.data.name === 'remote_run'
+    pending.resolve(!allowed ? '拒绝' : remember ? '允许类似' : '允许一次')
+  }
+  async runTool(req) {
     const mode = this.modeWorkspace === req.workspace ? this.mode : 'ask'
-    return remote('call', { ...req, mode })
+    const id = randomUUID()
+    const generation = this.generation
+    const requestApproval = details => new Promise(resolve => {
+      if (!this.view || this.pendingApproval || generation !== this.generation ||
+          this.session?.cancelled || !this.busy) return resolve('拒绝')
+      const data = { ...details, id }
+      this.pendingApproval = { data, resolve }
+      this.post('approvalRequest', data)
+    })
+    try {
+      return await remote('call', { ...req, mode, requestApproval, commandRules: this.commandRules })
+    } finally {
+      this.finishApproval(id)
+    }
   }
   async selectHistory(id) {
     const info = await remote('info')
@@ -105,12 +128,19 @@ class Chat {
     const w = view.webview
     w.options = { enableScripts: true, localResourceRoots: [] }
     w.onDidReceiveMessage((m) => {
+      if (this.view !== view) return
+      if (m.type === 'approvalDecision') {
+        this.finishApproval(m.id, m.allow === true, m.similar === true)
+        return
+      }
       if (m.type === 'ready') {
+        if (this.pendingApproval) this.post('approvalRequest', this.pendingApproval.data)
         this.loaded = true
         this.showHost()
         this.showHome()
         this.post('mode', this.mode)
         this.flushFiles()
+        this.flushAddPanel()
       }
       if (m.type === 'drop')
         this.dropFiles(m.text).catch((e) =>
@@ -151,6 +181,7 @@ class Chat {
         this.post('reset', '')
       }
       if (m.type === 'stop') {
+        this.finishApproval(this.pendingApproval?.data.id)
         const s = this.session
         if (s?.turn) {
           s.cancelled = true
@@ -214,6 +245,18 @@ class Chat {
   }
   async dropFiles(text) {
     await this.addFiles(drop.parse(v, text))
+  }
+  async openAddPanel() {
+    if (this.busy) return
+    if (!this.view?.visible)
+      await v.commands.executeCommand('remoteBridge.chat.focus')
+    this.pendingAddPanel = true
+    this.flushAddPanel()
+  }
+  flushAddPanel() {
+    if (!this.pendingAddPanel || !this.loaded || !this.view) return
+    this.pendingAddPanel = false
+    if (!this.busy) this.post('openAddPanel', '')
   }
   flushFiles() {
     if (!this.loaded || !this.view) return
@@ -290,7 +333,10 @@ class Chat {
     this.view?.webview.postMessage({ type, text })
   }
   close() {
+    this.finishApproval(this.pendingApproval?.data.id)
+    this.pendingAddPanel = false
     this.generation++
+    this.commandRules = new Set()
     this.mode = 'ask'
     this.modeWorkspace = null
     this.post('mode', 'ask')
@@ -377,6 +423,7 @@ class Chat {
           s.turn = p.turn.id
         }
         if (method === 'turn/completed') {
+          this.finishApproval(this.pendingApproval?.data.id)
           s.turn = null
           if (p.turn.error) this.post('error', p.turn.error.message)
           this.busy = false

@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict')
 const Module = require('node:module')
 const load = Module._load
-let chat, change, send, decision, dialog
+let openAdd, chat, change, send, decision, dialog
 const uri = {
   authority: 'ssh-remote+demo',
   scheme: 'vscode-remote',
@@ -26,7 +26,9 @@ const v = {
     registerTextDocumentContentProvider() {},
   },
   env: { remoteName: 'ssh-remote' },
-  commands: { registerCommand() {} },
+  commands: { registerCommand(name, fn) {
+    if (name === 'remoteBridge.attachFiles') openAdd = fn
+  } },
   window: {
     createTreeView() {},
     showOpenDialog: async (opts) => {
@@ -85,6 +87,15 @@ send({ type: 'recent' })
 assert.equal(messages.at(-1).type, 'historyList')
 assert.deepEqual(messages.at(-1).text.rows.map(r => r.id), ['4', '3', '2', '1'])
 ;(async () => {
+  await openAdd()
+  assert.equal(dialog, undefined)
+  assert.equal(messages.at(-1).type, 'openAddPanel')
+  chat.loaded = false
+  const count = messages.length
+  await openAdd()
+  assert.equal(messages.length, count)
+  send({type:'ready'})
+  assert.equal(messages.at(-1).type, 'openAddPanel')
   await chat.attach('folder')
   assert.equal(dialog.canSelectFolders, true)
   assert.equal(dialog.canSelectFiles, false)
@@ -110,6 +121,44 @@ assert.deepEqual(messages.at(-1).text.rows.map(r => r.id), ['4', '3', '2', '1'])
   chat.busy = true
   await chat.selectMode('full')
   assert.equal(chat.mode, 'ask')
+  const request = () => chat.runTool({
+    id: 'job', name: 'remote_run', workspace: 'demo',
+    args: { command: 'pwd', reason: '查看当前目录' },
+  })
+  const rejected = request()
+  const first = messages.at(-1)
+  assert.equal(first.type, 'approvalRequest')
+  assert.equal(first.text.detail, 'pwd')
+  assert.equal(first.text.reason, '查看当前目录')
+  send({type: 'approvalDecision', id: first.text.id, allow: false})
+  await assert.rejects(rejected, /用户拒绝/)
+  const allowed = request()
+  const second = messages.at(-1).text
+  send({type: 'approvalDecision', id: first.text.id, allow: true})
+  assert.equal(chat.pendingApproval.data.id, second.id)
+  uri.with = fields => ({...uri, ...fields})
+  v.window.createTerminal = () => { throw Error('mock terminal reached') }
+  send({type: 'approvalDecision', id: second.id, allow: true})
+  await assert.rejects(allowed, /mock terminal reached/)
+  const run = command => chat.runTool({id:'rule',name:'remote_run',workspace:'demo',args:{command}})
+  const check = file => 'for file in legged_gym/AGENTS.md legged_gym/scripts/AGENTS.md; do if test -f "$file"; then cat "$file"; fi; done; git status --short -- ' + file + '; git diff HEAD --stat -- ' + file
+  const initial = run(check('src/a.py'))
+  assert.match(chat.pendingApproval.data.ruleLabel, /同目录/)
+  send({type:'approvalDecision', id:chat.pendingApproval.data.id, allow:true, similar:true})
+  await assert.rejects(initial, /mock terminal reached/)
+  const next = run(check('src/b.py'))
+  assert.equal(chat.pendingApproval, null)
+  await assert.rejects(next, /mock terminal reached/)
+  for (const command of [check('other/b.py'),check('src/../a'),check('src/b.py') + '; pwd',check('src/$(pwd)')]) {
+    const other = run(command)
+    send({type:'approvalDecision',id:chat.pendingApproval.data.id, allow:false})
+    await assert.rejects(other, /用户拒绝/)
+  }
+  const stopped = request()
+  send({type: 'stop'})
+  await assert.rejects(stopped, /用户拒绝|已取消/)
+  assert.equal(chat.pendingApproval, null)
+  assert.equal(chat.commandRules.size, 0)
   console.log(
     'Approval confirmation, session resets and project history passed',
   )

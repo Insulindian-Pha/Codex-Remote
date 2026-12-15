@@ -25,7 +25,12 @@ const tools = specs.map(([name, description, required]) => ({
   inputSchema: {
     type: 'object',
     properties: Object.fromEntries(
-      required.map((k) => [k, { type: 'string' }]),
+      [
+        ...required.map((k) => [k, { type: 'string' }]),
+        ...(['run', 'write'].includes(name) ? [['reason', {
+          type: 'string', description: 'Briefly explain the purpose of this action in the user language for approval.',
+        }]] : []),
+      ],
     ),
     required,
     additionalProperties: false,
@@ -174,7 +179,7 @@ class Client {
   }
   async start(resumeId) {
     await this.request('initialize', {
-      clientInfo: { name: 'codex_remote_bridge', version: '0.4.15' },
+      clientInfo: { name: 'codex_remote_bridge', version: '0.4.19' },
       capabilities: { experimentalApi: true },
     })
     this.send({ method: 'initialized', params: {} })

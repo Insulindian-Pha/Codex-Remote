@@ -689,6 +689,53 @@
       #recentResults small { flex: none; color: var(--muted); font-size: 12px; }
       #recentResults div { padding: 12px; text-align: center; color: var(--muted); }
       #recentMore { justify-content: center; border-top: 1px solid var(--soft); color: var(--muted); }
+      #approval {
+        flex: none;
+        max-height: 52vh;
+        overflow: auto;
+        margin-top: 8px;
+        padding: 14px 16px;
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        background: var(--vscode-editor-background, #202328);
+        overflow-wrap: anywhere;
+      }
+      #approvalHead, #approvalActions, #approvalGroup {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      #approvalHead, #approvalInfo, #approval kbd { color: var(--muted); font-size: 12px; }
+      #approvalKind { display: inline-flex; align-items: center; gap: 7px; flex: none; }
+      #approvalLocation { margin-left: auto; }
+      #approvalQuestion { margin: 9px 0; }
+      #approvalCommand {
+        background: var(--soft);
+        border-radius: 10px;
+        padding: 9px 12px;
+        margin: 0 0 12px;
+        font: 14px/1.5 var(--vscode-editor-font-family, monospace);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 19vh;
+        overflow: auto;
+        user-select: text;
+      }
+      #approvalActions { justify-content: flex-end; flex-wrap: wrap; }
+      #approvalActions button { padding: 4px 10px; border-radius: 16px; gap: 7px; }
+      #approvalGroup { gap: 0; border-radius: 16px; background: var(--vscode-button-secondaryBackground, var(--soft)); color: var(--vscode-button-secondaryForeground, var(--fg)); }
+      #approvalGroup kbd { color: inherit; opacity: .8; }
+      #approvalActions #approvalDetails { padding: 6px 8px; border-left: 1px solid var(--line); border-radius: 0 16px 16px 0; }
+      #approvalDetails[aria-expanded="true"] svg { transform: rotate(180deg); }
+      #approvalInfo { margin: 0 0 8px auto; width: fit-content; max-width: 100%; }
+      #allowSimilar {
+        display: flex; flex-direction: column; align-items: flex-start;
+        text-align: left; max-width: 100%; padding: 9px 12px;
+        color: var(--fg); border: 1px solid var(--line); border-radius: 12px;
+        background: var(--soft);
+      }
+      #allowSimilar:hover { border-color: var(--vscode-focusBorder, var(--muted)); }
+      #ruleLabel { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; max-width: 100%; }
     </style>
   </head>
   <body>
@@ -712,6 +759,21 @@
       <div id="history"></div>
       <div id="status" hidden></div>
     </main>
+    <div id="approval" role="dialog" aria-labelledby="approvalQuestion" hidden>
+      <div id="approvalHead"><span id="approvalKind"></span><span id="approvalLocation" class="ellipsis"></span></div>
+      <div id="approvalQuestion"></div>
+      <pre id="approvalCommand" dir="ltr"></pre>
+      <div id="approvalInfo" hidden>
+        <button id="allowSimilar"><span>允许类似的命令</span><span id="ruleLabel"></span></button>
+      </div>
+      <div id="approvalActions">
+        <button id="denyOnce">拒绝 <kbd>Esc</kbd></button>
+        <div id="approvalGroup">
+          <button id="allowOnce">允许一次 <kbd>↵</kbd></button>
+          <button id="approvalDetails" aria-label="允许类似的命令" title="允许类似的命令" aria-controls="approvalInfo" aria-expanded="false"></button>
+        </div>
+      </div>
+    </div>
     <div id="composer">
       <div id="addPanel" role="group" aria-label="添加文件和文件夹" hidden></div>
       <div id="context"></div>
@@ -1463,11 +1525,13 @@
         }
         highlight(activeRow)
       }
-      addButton.onclick = () => {
-        if (!addPanel.hidden) return closeAdd()
+      function openAddPanel() {
+        if (busy) return
+        closeHistory()
         box.focus()
-        showAdd()
+        if (addPanel.hidden) showAdd()
       }
+      addButton.onclick = () => addPanel.hidden ? openAddPanel() : closeAdd()
       function inputChanged(e) {
         const current = Array.from(box.childNodes, n => n.file).filter(Boolean)
         if (files.size !== current.length || current.some(f => !files.has(f))) {
@@ -1664,7 +1728,67 @@
         q('#status').hidden = !text
         q('#status').textContent = text
       }
+      const approval = q('#approval'), allowOnce = q('#allowOnce'), detailsButton = q('#approvalDetails')
+      let approvalId = null
+      detailsButton.append(icon('down'))
+      function setDetails(open) {
+        q('#approvalInfo').hidden = !open
+        detailsButton.setAttribute('aria-expanded', String(open))
+      }
+      detailsButton.onclick = () => {
+        setDetails(q('#approvalInfo').hidden)
+        if (!q('#approvalInfo').hidden) q('#allowSimilar').focus()
+      }
+      q('#allowSimilar').onclick = () => decide(true, true)
+      function showApproval(data) {
+        closeHistory()
+        closeAdd()
+        hidePermissions()
+        dismiss()
+        approvalId = data.id
+        const run = data.name === 'remote_run'
+        q('#approvalKind').textContent = run ? '终端' : '文件写入'
+        q('#approvalKind').prepend(icon(run ? 'terminal' : 'file'))
+        q('#approvalLocation').textContent = data.location
+        q('#approvalLocation').title = data.location
+        q('#approvalQuestion').textContent = (data.reason ? data.reason + ' ' : '') +
+          (run ? '是否允许以 SSH 用户的完整权限执行以下命令？' : '是否允许保存以下远程修改？')
+        q('#approvalCommand').textContent = data.detail
+        detailsButton.hidden = !run
+        q('#ruleLabel').textContent = '仅限本次对话 · ' + (data.ruleLabel || '仅限完全相同的命令')
+        setDetails(false)
+        approval.hidden = false
+        approval.scrollTop = 0
+        q('#approvalCommand').scrollTop = 0
+        allowOnce.focus({preventScroll: true})
+      }
+      function hideApproval() {
+        approvalId = null
+        approval.hidden = true
+      }
+      function decide(allow, similar = false) {
+        if (!approvalId) return
+        api.postMessage({type: 'approvalDecision', id: approvalId, allow, similar})
+        hideApproval()
+        box.focus()
+      }
+      allowOnce.onclick = () => decide(true)
+      q('#denyOnce').onclick = () => decide(false)
+      approval.onkeydown = e => {
+        if (e.isComposing) return
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          if (!q('#approvalInfo').hidden) {
+            setDetails(false)
+            detailsButton.focus()
+          } else decide(false)
+        } else if (e.key === 'Enter' && e.repeat) e.preventDefault()
+      }
       window.addEventListener('message', ({ data: { type, text } }) => {
+        if (type === 'openAddPanel') return openAddPanel()
+        if (type === 'approvalRequest') return showApproval(text)
+        if (type === 'approvalClosed' && text === approvalId) return hideApproval()
+        if (type === 'reset' || type === 'idle') hideApproval()
         if (type === 'suggestions') return suggestions(text)
         if (['reset', 'user', 'replay', 'file'].includes(type)) closeAdd()
         if (type === 'mode') return showMode(text)
