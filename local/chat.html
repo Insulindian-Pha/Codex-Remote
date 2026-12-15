@@ -1,0 +1,1867 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'nonce-NONCE'; script-src 'nonce-NONCE'"
+    />
+    <style nonce="NONCE">
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        --fg: var(--vscode-foreground, #ddd);
+        --muted: var(--vscode-descriptionForeground, #999);
+        --line: color-mix(in srgb, var(--fg) 17%, transparent);
+        --soft: color-mix(in srgb, var(--fg) 7%, transparent);
+        margin: 0;
+        padding: 0 13px;
+        height: 100vh;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        color: var(--fg);
+        font: 13px/1.6 var(--vscode-font-family, sans-serif);
+      }
+      [hidden] {
+        display: none !important;
+      }
+      button,
+      #prompt {
+        font: inherit;
+        color: inherit;
+        background: none;
+        border: 0;
+      }
+      button {
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        border-radius: 7px;
+        min-height: 28px;
+        padding: 3px 6px;
+      }
+      button:hover:not(:disabled) {
+        background: var(--soft);
+        color: var(--fg);
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      svg {
+        width: 16px;
+        height: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.65;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: none;
+      }
+      header,
+      nav,
+      #context {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        color: var(--muted);
+      }
+      header {
+        padding: 7px 0;
+      }
+      .ellipsis {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+      }
+      #title {
+        flex: 1;
+        font-weight: 550;
+        color: var(--fg);
+      }
+      main {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        scrollbar-width: thin;
+        overflow-wrap: anywhere;
+      }
+      #mark svg {
+        width: 42px;
+        height: 42px;
+        stroke-width: 1.4;
+      }
+      h1 {
+        font-size: 19px;
+        letter-spacing: -0.45px;
+        font-weight: 550;
+        margin: 9px 0 3px;
+      }
+      article {
+        margin: 14px 2px;
+        white-space: pre-wrap;
+        line-height: 1.68;
+        user-select: text;
+      }
+      .user {
+        max-width: 90%;
+        width: fit-content;
+        margin-left: auto;
+        border-radius: 16px;
+        padding: 9px 13px;
+        background: var(--soft);
+      }
+      .error {
+        color: var(--vscode-errorForeground, #e88);
+      }
+      details,
+      summary,
+      #status {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      details {
+        margin: 7px 0;
+      }
+      summary {
+        cursor: pointer;
+        overflow-wrap: anywhere;
+      }
+      pre,
+      code {
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 12px;
+      }
+      code {
+        background: var(--soft);
+        border-radius: 4px;
+        padding: 1px 4px;
+      }
+      section,
+      details pre {
+        margin: 10px 0;
+        border-radius: 10px;
+        overflow: hidden;
+        background: var(--vscode-textCodeBlock-background, var(--soft));
+        border: 1px solid var(--line);
+      }
+      pre {
+        margin: 0;
+        overflow: auto;
+        white-space: pre;
+        padding: 11px;
+        line-height: 1.6;
+      }
+      section div {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        color: var(--muted);
+        padding: 2px 8px;
+        font-size: 11px;
+        border-bottom: 1px solid var(--line);
+      }
+      .copy {
+        color: var(--muted);
+        display: flex;
+        font-size: 11px;
+      }
+      #status {
+        padding: 5px;
+        animation: pulse 1.5s ease-in-out infinite alternate;
+      }
+      @keyframes pulse {
+        to {
+          opacity: 0.5;
+        }
+      }
+      #composer {
+        border: 1px solid var(--line);
+        background: color-mix(
+          in srgb,
+          var(--vscode-editor-background, #222) 70%,
+          transparent
+        );
+        border-radius: 17px;
+        padding: 8px;
+        box-shadow: 0 2px 7px #00000008;
+      }
+      #composer:focus-within {
+        border-color: color-mix(in srgb, var(--fg) 36%, transparent);
+      }
+      #context {
+        flex-wrap: wrap;
+      }
+      #context button {
+        background: var(--soft);
+        font-size: 12px;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+      }
+      #prompt {
+        display: block;
+        width: 100%;
+        outline: none !important;
+        padding: 5px 6px;
+        resize: none;
+        line-height: 20px;
+        max-height: 29vh;
+        min-height: 49px;
+        field-sizing: content;
+      }
+      #prompt {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        overflow-y: auto;
+      }
+      #prompt:empty::before {
+        content: attr(placeholder);
+        pointer-events: none;
+      }
+      #prompt .ref {
+        display: inline-flex;
+        align-items: center;
+        vertical-align: middle;
+        gap: 4px;
+        margin: 0 3px;
+        padding: 0 5px;
+        border-radius: 4px;
+        background: var(--soft);
+        max-width: 95%;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .ref span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+      #prompt:empty::before {
+        color: var(--vscode-input-placeholderForeground, var(--muted));
+      }
+      nav {
+        font-size: 12px;
+        margin-top: 5px;
+      }
+      #model {
+        min-width: 0;
+      }
+      #action {
+        margin-left: auto;
+        flex: none;
+        border-radius: 50%;
+        width: 28px;
+        height: 28px;
+        background: var(--fg);
+        color: var(--vscode-editor-background, #222);
+      }
+      #action:hover:not(:disabled) {
+        background: var(--fg);
+        color: var(--vscode-editor-background, #222);
+        opacity: 0.85;
+      }
+      #action svg {
+        stroke-width: 2.2;
+      }
+      nav {
+        position: relative;
+      }
+      #model {
+        border-radius: 16px;
+        padding-inline: 9px;
+        gap: 3px;
+        color: var(--fg);
+      }
+      #model[aria-expanded='true'] {
+        background: var(--soft);
+      }
+      #model svg {
+        width: 13px;
+      }
+      #picker {
+        position: absolute;
+        z-index: 10;
+        bottom: calc(100% + 7px);
+        left: clamp(0px, calc(100% - 256px), 32px);
+        width: min(256px, 100%);
+        max-height: min(324px, calc(100vh - 93px));
+        overflow: auto;
+        border-radius: 17px;
+        padding: 11px;
+        background: var(
+          --vscode-sideBar-background,
+          var(--vscode-editor-background, #1e2126)
+        );
+        color: var(--fg);
+        border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+        box-shadow: 0 5px 18px #0002;
+        scrollbar-width: thin;
+      }
+      #picker.list {
+        padding: 6px;
+      }
+      #pickTop {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 4px;
+      }
+      #pickTop > button {
+        padding: 3px;
+        min-height: 20px;
+        color: var(--muted);
+      }
+      #pickTop svg {
+        width: 15px;
+        height: 15px;
+      }
+      #pickTop > div {
+        min-width: 0;
+        text-align: center;
+      }
+      #level {
+        font-size: 14px;
+        line-height: 19px;
+        font-weight: 500;
+      }
+      #choose {
+        font-size: 11px;
+        min-height: 18px;
+        color: var(--muted);
+        max-width: 100%;
+        gap: 1px;
+        padding: 1px 4px;
+      }
+      #choose svg {
+        width: 11px;
+        height: 11px;
+      }
+      #track {
+        --blue: #5aa6fa;
+        position: relative;
+        margin: 12px 1px 2px;
+        height: 24px;
+        border-radius: 16px;
+        background: color-mix(in srgb, var(--fg) 10%, transparent);
+      }
+      #rail { position: absolute; inset: 0 14px; }
+      #position {
+        position: absolute; inset: 0 auto 0 0;
+        transition: width 210ms cubic-bezier(.2,.8,.24,1);
+      }
+      #fill {
+        position: absolute; inset: 0 0 0 -14px;
+        background: var(--blue); border-radius: 16px 0 0 16px;
+        overflow: hidden; container-type: inline-size;
+      }
+      #position::after {
+        content: ''; position: absolute; top: -2px; right: -14px; z-index: 1; pointer-events: none;
+        width: 28px; height: 28px; border-radius: 50%;
+        background: white; box-shadow: 0 1px 4px #0002;
+        transition: transform .15s ease;
+      }
+      #track:has(input:active) #position::after { transform: scale(1.07); }
+      #ticks {
+        position: absolute; inset: 0 12px; display: flex;
+        align-items: center; justify-content: space-between;
+      }
+      #ticks i {
+        width: 4px; height: 4px; border-radius: 50%;
+        background: var(--muted); opacity: .6;
+      }
+      #ticks .passed { background: white; opacity: .38; transition: opacity .2s; }
+      #track.lit #ticks .passed { opacity: 0; }
+      #effort {
+        appearance: none; position: absolute; inset: 0; z-index: 2;
+        margin: 0; width: 100%; height: 24px;
+        border-radius: 15px; background: transparent; cursor: pointer;
+      }
+      #effort::-webkit-slider-thumb {
+        appearance: none; width: 28px; height: 28px; background: transparent;
+      }
+      #effort:focus-visible { outline: 1px solid var(--vscode-focusBorder, #68b6ff); outline-offset: 4px; }
+      #pickTop #lightning[aria-pressed="true"] { color: #58b6ff; }
+      #lightning[aria-pressed="true"] svg, #modelBolt svg { fill: currentColor; }
+      #modelBolt { display: inline-flex; }
+      #lightning[aria-pressed="true"] svg, #modelBolt:not([hidden]) { animation: flashIn .32s ease-out; }
+      @keyframes flashIn {
+        0% { transform: scale(.6) rotate(-16deg); }
+        55% { transform: scale(1.25) rotate(5deg); }
+      }
+      #fill i {
+        position: absolute; left: 0; top: var(--y);
+        width: 2px; height: 2px; border-radius: 50%; opacity: 0;
+        background: white; box-shadow: 0 0 3px #fff9;
+      }
+      #track.lit #fill i {
+        animation: drift var(--speed) linear var(--delay) infinite;
+      }
+      @keyframes drift {
+        0% { transform: translateX(100cqw) scale(.5); opacity: 0; }
+        22%, 74% { opacity: .48; }
+        48% { transform: translate(52cqw,-2px) scale(1.25); opacity: .95; }
+        100% { transform: translateX(0) scale(.65); opacity: 0; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #track #position, #position::after, #ticks .passed { transition: none; }
+        #track.lit #fill i, #lightning[aria-pressed="true"] svg, #modelBolt:not([hidden]) { animation: none; }
+        #track.lit #ticks .passed { opacity: .45; }
+      }
+      #choices button {
+        min-height: 25px;
+        width: 100%;
+        justify-content: space-between;
+        padding: 3px 7px;
+        font-size: 12px;
+        border-radius: 14px;
+        text-align: left;
+      }
+      #choices button[aria-pressed='true'] {
+        font-weight: 500;
+      }
+      #choices button:hover {
+        background: var(--soft);
+      }
+      #choices #back {
+        color: var(--muted);
+        justify-content: flex-start;
+      }
+      #choices hr {
+        border: 0;
+        border-top: 1px solid var(--line);
+        margin: 5px;
+      }
+      #composer {
+        position: relative;
+      }
+      #composer.dropping::after {
+        content: '松开以引用文件或文件夹';
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: var(--vscode-editor-background, #222);
+        color: var(--fg);
+        border: 1px dashed var(--vscode-focusBorder, #70adff);
+        border-radius: 16px;
+        pointer-events: none;
+        z-index: 20;
+      }
+      #context {
+        max-height: 22vh;
+        overflow: auto;
+      }
+      #context button {
+        border-radius: 12px;
+        padding: 2px 8px;
+        min-height: 23px;
+      }
+      #context button svg {
+        width: 13px;
+        height: 13px;
+      }
+      .steps {
+        margin: 10px 0 16px;
+      }
+      .steps summary {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        list-style: none;
+        min-height: 26px;
+      }
+      .steps summary::-webkit-details-marker {
+        display: none;
+      }
+      .steps summary:hover {
+        color: var(--fg);
+      }
+      .steps summary svg {
+        width: 14px;
+        height: 14px;
+      }
+      .steps summary > svg:last-child {
+        transform: rotate(-90deg);
+      }
+      .steps[open] > summary > svg:last-child,
+      .step[open] > summary > svg:last-child {
+        transform: none;
+      }
+      .steps > summary {
+        font-weight: 500;
+      }
+      .step {
+        margin: 3px 0 3px 7px;
+        padding-left: 14px;
+        border-left: 1px solid var(--line);
+      }
+      .step .target {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+      }
+      .step .duration {
+        font-variant-numeric: tabular-nums;
+        flex: none;
+        font-size: 11px;
+      }
+      .step .duration,
+      .steps .count {
+        margin-left: auto;
+      }
+      .step section {
+        margin: 4px 0 10px;
+        background: var(
+          --vscode-textCodeBlock-background,
+          var(--vscode-editor-background, #17191c)
+        );
+        border-radius: 9px;
+        border-color: var(--soft);
+      }
+      .step section pre {
+        border: none;
+        margin: 0;
+        border-radius: 0;
+        max-height: 230px;
+        overflow: auto;
+        scrollbar-width: thin;
+        background: transparent;
+        white-space: pre;
+        line-height: 1.55;
+      }
+      .step pre.command {
+        white-space: pre-wrap;
+        color: var(--fg);
+        padding-bottom: 3px;
+      }
+      .step .output {
+        padding-top: 6px;
+        user-select: text;
+      }
+      .step section .result {
+        border: none;
+        justify-content: flex-end;
+        gap: 6px;
+        padding: 6px 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .step.ok .result {
+        color: var(--vscode-testing-iconPassed, #6dbc8b);
+      }
+      .step.failed summary,
+      .step.failed .result,
+      .step.denied .result {
+        color: var(--vscode-errorForeground, #ed8880);
+      }
+      .step.running summary > svg:first-child,
+      .step.starting summary > svg:first-child {
+        animation: pulse 1s ease-in-out infinite alternate;
+      }
+      .elapsed {
+        font-size: 12px;
+        color: var(--muted);
+        margin: 9px 0 5px;
+      }
+      header, #composer { flex: none; min-width: 0; }
+      #context { max-height: 14vh; overflow-y: auto; }
+      #composer { margin-top: 8px; }
+      main { min-width: 0; overflow-x: hidden; scroll-padding-bottom: 24px; }
+      #history:not(:empty) { padding-bottom: 22px; }
+      .markdown { white-space: normal; }
+      .markdown :is(h1,h2,h3,h4,h5,h6) {
+        margin: 1em 0 .4em;
+        font-size: 1.08em;
+        line-height: 1.45;
+      }
+      .markdown h1 { font-size: 1.25em; }
+      .markdown p { margin: .65em 0; }
+      .markdown :is(ul,ol) { padding-left: 1.6em; margin: .5em 0; }
+      .markdown blockquote {
+        border-left: 3px solid var(--line);
+        margin: .6em 0; padding-left: 12px; color: var(--muted);
+      }
+      .markdown hr { border: 0; border-top: 1px solid var(--line); }
+      .table-scroll {
+        max-width: 100%; overflow-x: auto; margin: 12px 0;
+        border-radius: 8px; border: 1px solid var(--line); scrollbar-width: thin;
+      }
+      .table-scroll table { border-spacing: 0; width: 100%; line-height: 1.5; }
+      .table-scroll :is(th,td) {
+        min-width: 6em; padding: 7px 9px; text-align: left;
+        vertical-align: top; overflow-wrap: break-word;
+      }
+      .table-scroll th { background: var(--soft); font-weight: 600; }
+      .table-scroll td { border-top: 1px solid var(--line); }
+      .table-scroll :is(th,td) + :is(th,td) { border-left: 1px solid var(--line); }
+      .table-scroll .center { text-align: center; }
+      .table-scroll .right { text-align: right; }
+      body { padding: 0 10px 10px; }
+      header { padding: 6px 5px; }
+      #title { font-weight: 400; }
+      #start { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; min-height: 100%; padding: 0 5px; justify-content: stretch; }
+      #mark { justify-self: center; opacity: .22; }
+      #recents { align-self: start; min-width: 0; }
+      #recents button { display: flex; width: 100%; padding: 4px 5px; text-align: left; justify-content: space-between; }
+      #recents small { flex: none; color: var(--muted); font-size: 12px; }
+      #recents .more { color: var(--muted); font-size: 12px; width: auto; }
+      #composer { border-radius: 21px; background: transparent; }
+      #attach { flex: none; padding-inline: 3px; }
+      #model { margin-left: auto; padding: 4px 6px; }
+      #model span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      #action { margin-left: 0; }
+      #picker { left: auto; right: min(32px, 5%); width: min(256px, 95%); }
+      #permission { flex: none; border-radius: 15px; background: var(--soft); padding: 4px 8px; }
+      #permission.full, #allow-full { color: var(--vscode-editorWarning-foreground, #dfad60); }
+      #permissions {
+        position: absolute; bottom: calc(100% + 6px); left: min(32px, 6%);
+        z-index: 12; width: min(286px, 94%); padding: 6px;
+        max-height: calc(100vh - 72px); overflow: auto;
+        background: var(--vscode-sideBar-background, var(--vscode-editor-background, #1e2126));
+        border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 5px 18px #0002;
+      }
+      #scope { margin: 3px 7px 5px; overflow-wrap: anywhere; }
+      #scope summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; }
+      #scope[open] { padding-bottom: 5px; border-bottom: 1px solid var(--line); }
+      #permissions button { width: 100%; text-align: left; justify-content: flex-start; padding: 6px; color: var(--fg); line-height: 1.45; gap: 8px; }
+      #permissions small { display: block; font-size: 11px; color: var(--muted); }
+      #allow-full small { color: inherit; }
+      #permissions button.selected::after { content: '✓'; margin-left: auto; }
+      #permissions button:hover, #recents button:hover { background: var(--soft); }
+      @media (max-width: 305px) {
+        nav { gap: 1px; }
+        #permission { padding-inline: 5px; }
+        #permissions { left: 0; width: 100%; }
+      }
+      #addPanel {
+        position: absolute; z-index: 25; bottom: calc(100% + 6px); inset-inline: 0;
+        max-height: min(330px, 43vh); overflow-y: auto; overscroll-behavior: contain;
+        border-radius: 16px; border: 1px solid var(--line); padding: 5px;
+        background: var(--vscode-sideBar-background,var(--vscode-editor-background,#1e2126));
+        box-shadow: 0 6px 18px #0002; scrollbar-width: thin;
+      }
+      #addPanel > div { font-size: 12px; padding: 4px 8px; color: var(--muted); overflow-wrap: anywhere; }
+      #addPanel button { width: 100%; min-height: 26px; border-radius: 12px;
+        text-align: left; justify-content: flex-start; padding: 3px 8px; gap: 7px; }
+      #addPanel .active, #attach[aria-expanded="true"] { background: var(--soft); }
+      #addPanel svg { color: var(--muted); width: 15px; height: 15px; }
+      #addPanel small { color: var(--muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      #attach { border-radius: 50%; width: 28px; }
+      @media(max-height: 470px) { #addPanel { max-height: 30vh; } }
+      #recent[aria-expanded="true"] { background: var(--soft); color: var(--fg); }
+      #recentPanel {
+        position: absolute;
+        inset: 39px 10px auto;
+        z-index: 100;
+        display: flex;
+        flex-direction: column;
+        max-height: min(340px, 76vh);
+        background: color-mix(in srgb, var(--vscode-editor-background, #202328) 94%, transparent);
+        backdrop-filter: blur(8px);
+        border: 1px solid var(--line);
+        border-radius: 17px;
+        box-shadow: 0 6px 20px #0002;
+        overflow: hidden;
+      }
+      #recentPanel label {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 13px;
+        color: var(--muted);
+        border-bottom: 1px solid var(--soft);
+      }
+      #recentPanel svg { width: 14px; height: 14px; }
+      #recentSearch { flex: 1; min-width: 0; background: transparent; color: var(--fg); border: 0; outline: none; font: inherit; }
+      #recentSearch::placeholder { color: var(--muted); }
+      #recentResults { overflow-y: auto; padding: 4px; scrollbar-width: thin; overscroll-behavior: contain; }
+      #recentResults button {
+        display: flex;
+        width: 100%;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 4px 10px;
+        border-radius: 15px;
+        text-align: left;
+      }
+      #recentResults .active { background: color-mix(in srgb, var(--fg) 11%, transparent); }
+      #recentResults small { flex: none; color: var(--muted); font-size: 12px; }
+      #recentResults div { padding: 12px; text-align: center; color: var(--muted); }
+      #recentMore { justify-content: center; border-top: 1px solid var(--soft); color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="ellipsis" id="title">聊天</span
+      ><button id="jump" hidden title="回到底部" aria-label="回到底部"></button
+      ><button id="recent" aria-expanded="false" aria-controls="recentPanel" title="历史对话" aria-label="历史对话"></button
+      ><button id="settings" title="扩展设置"></button
+      ><button id="fresh" title="新建对话"></button>
+    </header>
+    <div role="dialog" id="recentPanel" aria-label="最近聊天" hidden>
+      <label id="searchLabel"><input id="recentSearch" placeholder="搜索最近聊天" aria-label="搜索最近聊天" autocomplete="off"></label>
+      <div id="recentResults"></div>
+      <button id="recentMore" hidden>显示更多</button>
+    </div>
+    <main>
+      <div id="start">
+        <div id="recents"></div>
+        <span id="mark"></span>
+      </div>
+      <div id="history"></div>
+      <div id="status" hidden></div>
+    </main>
+    <div id="composer">
+      <div id="addPanel" role="group" aria-label="添加文件和文件夹" hidden></div>
+      <div id="context"></div>
+      <div id="prompt" contenteditable="plaintext-only" role="textbox" aria-multiline="true"
+        aria-label="发送给 Codex"
+        placeholder="随心提问，输入 @ 引用文件或文件夹"
+      ></div>
+      <nav>
+        <button
+          id="attach"
+          title="添加文件和文件夹（@）" aria-controls="addPanel" aria-expanded="false"
+        ></button
+        ><button id="permission" aria-expanded="false" aria-controls="permissions" aria-haspopup="menu">请求批准</button>
+        <div id="permissions" role="menu" aria-label="如何批准 Codex 操作" hidden>
+          <details id="scope"><summary>应如何批准 Codex 操作？<u>了解更多</u></summary>
+            <div id="destination"></div>
+            读取、搜索和列目录无需确认。完全访问权限仅对当前远端对话有效，命令可以修改项目外的文件。新建或切换对话后恢复请求批准。
+          </details>
+          <button id="allow-ask" role="menuitemradio"><span>请求批准<small>每次执行命令和写入前询问</small></span></button>
+          <button id="allow-auto" role="menuitemradio"><span>帮我批准<small>仅自动批准 pwd、whoami、hostname 和常用 ls 命令</small></span></button>
+          <button id="allow-full" role="menuitemradio"><span>完全访问权限<small>当前对话可直接执行远端命令和写入文件</small></span></button>
+        </div>
+        <button
+          id="model"
+          aria-haspopup="dialog"
+          aria-controls="picker"
+          aria-expanded="false"
+          title="选择模型与推理强度"
+        >
+          <i id="modelBolt" hidden aria-hidden="true"></i>
+          <span class="ellipsis">默认模型</span>
+        </button>
+        <button id="action" title="发送" disabled></button>
+        <div id="picker" role="dialog" aria-label="模型和推理强度" hidden>
+          <div id="pending">正在读取模型…</div>
+          <div id="levels" hidden>
+            <div id="pickTop">
+              <button
+                id="lightning" aria-pressed="false"
+                title="切换闪电动效（不改变推理强度）"
+                aria-label="闪电动效"
+              ></button>
+              <div>
+                <div id="level"></div>
+                <button id="choose" title="选择模型">
+                  <span class="ellipsis"></span>
+                </button>
+              </div>
+              <button
+                id="restore"
+                title="重置为此模型的默认强度"
+                aria-label="重置推理强度"
+              ></button>
+            </div>
+            <div id="track">
+              <div id="rail" aria-hidden="true">
+                <div id="position"><div id="fill"></div></div>
+              </div>
+              <div id="ticks" aria-hidden="true"></div>
+              <input
+                id="effort"
+                type="range"
+                aria-label="推理强度"
+                min="0"
+                step="1"
+              />
+            </div>
+          </div>
+          <div id="choices" hidden></div>
+        </div>
+      </nav>
+    </div>
+    <script nonce="NONCE">
+      /* MARKED_BUNDLE */
+      const api = acquireVsCodeApi(),
+        q = (s) => document.querySelector(s),
+        box = q('#prompt'),
+        log = q('#history'),
+        main = q('main')
+      const paths = {
+        close: 'M5 5l14 14M19 5L5 19',
+        hand: 'M7 12V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-7a1.5 1.5 0 0 1 3 0v8-5a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-12 5l-5-7q0-3 3-1l2 2Z',
+        bolt: 'M13 2 4 14h7l-1 8 10-13h-7z',
+        undo: 'M4 4v6h6M4 10a8 8 0 1 1 1 6',
+        right: 'M9 5l7 7-7 7',
+        check: 'M5 12l4 4L19 5',
+        mark: 'M6 4h12a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4Z M7 9l3 3-3 3m6 0h4',
+        search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+        down: 'M6 9l6 6 6-6',
+        recent: 'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l4 2',
+        fresh:
+          'M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6 M10 14l1-4 8-8 3 3-8 8z',
+        settings:
+          'M3 7h5m4 0h9M3 17h10m4 0h4M8 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+        attach: 'M12 4v16M4 12h16',
+        send: 'M12 20V4m-7 7 7-7 7 7',
+        stop: 'M7 7h10v10H7z',
+        terminal: 'M3 5l7 7-7 7m10 0h8',
+        shield: 'M12 2l8 3v6q0 7-8 11-8-4-8-11V5Z M8 12l3 3 5-6',
+        file: 'M5 2h9l5 5v15H5z M14 2v6h5M9 12h6m-6 4h6',
+        folder: 'M2 6q0-2 2-2h6l2 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z',
+        branch:
+          'M6 3v12m0 0a3 3 0 1 0 0 6 3 3 0 1 0 0-6M6 15q12 0 12-6m0 0a3 3 0 1 0 0-6 3 3 0 1 0 0 6',
+        test: 'M8 3h8M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8',
+        down: 'M7 10l5 5 5-5',
+        copy: 'M8 8h12v13H8zM4 16H3V3h12v1',
+      }
+      function icon(name) {
+        const svg = document.createElementNS(
+            'http://www.w3.org/2000/svg',
+            'svg',
+          ),
+          path = document.createElementNS(svg.namespaceURI, 'path')
+        svg.setAttribute('viewBox', '0 0 24 24')
+        path.setAttribute('d', paths[name])
+        svg.append(path)
+        return svg
+      }
+      for (const key of [
+        'mark',
+        'settings',
+        'recent',
+        'fresh',
+        'attach',
+
+      ])
+        q('#' + key).append(icon(key))
+      q('#model').append(icon('down'))
+      function make(tag, text = '', parent = log) {
+        const e = document.createElement(tag)
+        e.textContent = text
+        parent.append(e)
+        return e
+      }
+      function copy(parent, text) {
+        const b = make('button', '', parent)
+        b.className = 'copy'
+        b.title = '复制'
+        b.append(icon('copy'))
+        b.onclick = () => {
+          api.postMessage({
+            type: 'copy',
+            text: typeof text === 'function' ? text() : text,
+          })
+          b.textContent = '已复制'
+          setTimeout(() => b.replaceChildren(icon('copy')), 1300)
+        }
+      }
+      // Build only known DOM elements. Raw HTML stays plain text.
+      function blocks(parent, tokens) {
+        for (const t of tokens) {
+          const child = (tag) => make(tag, '', parent)
+          switch (t.type) {
+            case 'space': case 'def': break
+            case 'heading': blocks(child('h' + t.depth), t.tokens); break
+            case 'paragraph': blocks(child('p'), t.tokens); break
+            case 'blockquote': case 'em': case 'strong': case 'del':
+              blocks(child(t.type), t.tokens)
+              break
+            case 'br': case 'hr': child(t.type); break
+            case 'codespan': make('code', t.text, parent); break
+            case 'code': {
+              const section = child('section')
+              copy(make('div', t.lang || '代码', section), t.text)
+              make('pre', t.text, section)
+              break
+            }
+            case 'list': {
+              const list = child(t.ordered ? 'ol' : 'ul')
+              if (t.ordered) list.start = t.start
+              for (const item of t.items) {
+                const li = make('li', '', list)
+                if (item.task) li.append(item.checked ? '☑ ' : '☐ ')
+                blocks(li, item.tokens)
+              }
+              break
+            }
+            case 'table': {
+              const wrap = child('div')
+              wrap.className = 'table-scroll'
+              wrap.tabIndex = 0
+              const table = make('table', '', wrap)
+              function row(group, cells, tag) {
+                const tr = make('tr', '', group)
+                for (const cell of cells) {
+                  const td = make(tag, '', tr)
+                  td.className = cell.align || 'left'
+                  blocks(td, cell.tokens)
+                }
+              }
+              row(make('thead', '', table), t.header, 'th')
+              const body = make('tbody', '', table)
+              for (const cells of t.rows) row(body, cells, 'td')
+              break
+            }
+            case 'link': case 'image':
+              if (t.tokens) blocks(parent, t.tokens)
+              else parent.append(t.text)
+              if (t.href !== t.text) parent.append(' (' + t.href + ')')
+              break
+            case 'text':
+              if (t.tokens) blocks(parent, t.tokens)
+              else parent.append(t.text)
+              break
+            default: parent.append(t.text ?? t.raw)
+          }
+        }
+      }
+      function render(el, text, final = true) {
+        el.replaceChildren()
+        el.className = 'markdown'
+        try {
+          blocks(el, marked.lexer(text, { gfm: true, breaks: true }))
+        } catch {
+          el.className = ''
+          el.textContent = text
+        }
+        if (final) copy(el, text)
+      }
+      let draft = '', repaint
+      function finishStream(text) {
+        clearTimeout(repaint)
+        repaint = null
+        if (stream || text) render(stream || make('article'), text || draft)
+        stream = null
+        draft = ''
+      }
+      let busy = false,
+        stream,
+        files = new Set()
+      const picker = q('#picker'),
+        trigger = q('#model'),
+        slider = q('#effort')
+      const names = {
+        none: '无',
+        minimal: '极低',
+        low: '轻度',
+        medium: '中等',
+        high: '高',
+        xhigh: '超高',
+        max: '最大',
+        ultra: '极致',
+        persistent: '持续',
+      }
+      const nameOf = (x) => names[x] || x || '默认'
+      const pretty = (x) =>
+        x
+          .replace(/^gpt-/i, 'GPT-')
+          .replace(
+            /-(astra|sol|luna|terra|reserve)$/i,
+            (_, s) => ' ' + s[0].toUpperCase() + s.slice(1),
+          )
+      let catalog = [],
+        chosen,
+        level
+      function label(model, effort) {
+        q('#model span').textContent =
+          pretty(model) + (effort ? ' ' + nameOf(effort) : '')
+      }
+      function dismiss() {
+        picker.hidden = true
+        trigger.setAttribute('aria-expanded', 'false')
+      }
+      function page(which) {
+        picker.className = which === 'choices' ? 'list' : ''
+        for (const id of ['pending', 'levels', 'choices'])
+          q('#' + id).hidden = id !== which
+        picker.scrollTop = 0
+      }
+      function apply(index, commit = true) {
+        level = chosen.levels[index]
+        slider.value = String(index)
+        q('#position').style.width = (100 * index / Math.max(1, chosen.levels.length - 1)) + '%'
+        Array.from(q('#ticks').children).forEach((tick, n) => {
+          tick.className = n < index ? 'passed' : ''
+        })
+        slider.setAttribute('aria-valuetext', nameOf(level))
+        q('#level').textContent = nameOf(level)
+        label(chosen.label, level)
+        if (commit)
+          api.postMessage({
+            type: 'selectModel',
+            model: chosen.id,
+            effort: level,
+          })
+      }
+      function showLevels(item, preferred, commit) {
+        chosen = item
+        const levels = item.levels
+        q('#choose span').textContent = pretty(item.label)
+        slider.max = String(levels.length - 1)
+        q('#track').hidden = levels.length < 2
+        q('#lightning').disabled = q('#restore').disabled = levels.length < 2
+        if (levels.length < 2) illuminate(false)
+        q('#ticks').replaceChildren()
+        for (const value of levels) make('i', '', q('#ticks'))
+        const index = levels.indexOf(preferred ?? item.default)
+        apply(
+          index < 0 ? Math.max(0, levels.indexOf(item.default)) : index,
+          commit,
+        )
+        page('levels')
+      }
+      function showList() {
+        const list = q('#choices')
+        list.replaceChildren()
+        const back = make('button', '‹  选择模型', list)
+        back.id = 'back'
+        back.onclick = () => page('levels')
+        const recommended = catalog.find((x) => x.recommended)
+        if (recommended) {
+          const b = make('button', '默认', list)
+          b.title = pretty(recommended.label)
+          b.onclick = () => showLevels(recommended, recommended.default, true)
+          make('hr', '', list)
+        }
+        let active
+        for (const item of catalog) {
+          const b = make('button', '', list)
+          make('span', pretty(item.label), b).className = 'ellipsis'
+          b.title = item.id
+          b.setAttribute('aria-pressed', String(item === chosen))
+          if (item === chosen) {
+            b.append(icon('check'))
+            active = b
+          }
+          b.onclick = () =>
+            showLevels(
+              item,
+              item.levels.includes(level) ? level : item.default,
+              true,
+            )
+        }
+        page('choices')
+        active?.focus()
+      }
+      const lightning = q('#lightning')
+      lightning.append(icon('bolt'))
+      q('#modelBolt').append(icon('bolt'))
+      const fill = q('#fill')
+      for (let n = 0; n < 12; n++) {
+        const dot = make('i', '', fill)
+        dot.style.setProperty('--y', (4 + (n * 7) % 16) + 'px')
+        dot.style.setProperty('--speed', (1.45 + (n % 5) * .24) + 's')
+        dot.style.setProperty('--delay', (-n * .53) + 's')
+      }
+      function illuminate(enabled) {
+        lightning.setAttribute('aria-pressed', String(enabled))
+        q('#track').className = enabled ? 'lit' : ''
+        q('#modelBolt').hidden = !enabled
+      }
+      q('#restore').append(icon('undo'))
+      q('#choose').append(icon('right'))
+      q('#choose').onclick = showList
+      q('#restore').onclick = () =>
+        apply(Math.max(0, chosen.levels.indexOf(chosen.default)))
+      illuminate(false)
+      lightning.onclick = () => illuminate(q('#modelBolt').hidden)
+      slider.oninput = () => apply(Number(slider.value))
+      const permissions = q('#permissions'), permission = q('#permission')
+      const modes = { ask: '请求批准', auto: '帮我批准', full: '完全访问权限' }
+      function hidePermissions() {
+        permissions.hidden = true
+        permission.setAttribute('aria-expanded', 'false')
+      }
+      function showMode(mode) {
+        permission.textContent = modes[mode]
+        permission.className = mode
+        for (const key of Object.keys(modes)) {
+          const item = q('#allow-' + key)
+          item.className = key === mode ? 'selected' : ''
+          item.setAttribute('aria-checked', String(key === mode))
+        }
+      }
+      permission.onclick = () => {
+        if (!permissions.hidden) return hidePermissions()
+        dismiss()
+        permissions.hidden = false
+        permission.setAttribute('aria-expanded', 'true')
+        permissions.querySelector('.selected')?.focus()
+      }
+      for (const [key, symbol] of [['ask', 'hand'], ['auto', 'mark'], ['full', 'shield']]) {
+        const item = q('#allow-' + key)
+        item.prepend(icon(symbol))
+        item.onclick = () => {
+          hidePermissions()
+          permission.focus()
+          api.postMessage({ type: 'mode', mode: key })
+        }
+      }
+      showMode('ask')
+      const recentPanel = q('#recentPanel'), search = q('#recentSearch'),
+        results = q('#recentResults'), more = q('#recentMore'), historyButton = q('#recent')
+      q('#searchLabel').prepend(icon('search'))
+      more.append(icon('down'))
+      let historyRows = [], currentThread, limit = 20, selected = 0
+      function closeHistory() {
+        recentPanel.hidden = true
+        historyButton.setAttribute('aria-expanded', 'false')
+      }
+      function openHistory() {
+        if (busy) return
+        closeAdd()
+        dismiss()
+        hidePermissions()
+        recentPanel.hidden = false
+        historyButton.setAttribute('aria-expanded', 'true')
+        search.value = ''
+        limit = 20
+        historyRows = []
+        results.replaceChildren()
+        make('div', '正在加载…', results)
+        more.hidden = true
+        search.focus()
+        api.postMessage({ type: 'recent' })
+      }
+      historyButton.onclick = () => recentPanel.hidden ? openHistory() : closeHistory()
+      function recentButton(row, list) {
+        const b = make('button', '', list)
+        make('span', row.title, b).className = 'ellipsis'
+        const minutes = Math.max(0, Math.floor((Date.now() - row.time) / 60000))
+        const age = minutes < 1 ? '刚刚' : minutes < 60 ? minutes + ' 分钟前'
+          : minutes < 1440 ? Math.floor(minutes / 60) + ' 小时前'
+          : Math.floor(minutes / 1440) + ' 天前'
+        make('small', age, b)
+        b.title = row.title
+        b.onclick = () => {
+          closeHistory()
+          if (!busy) api.postMessage({ type: 'recent', id: row.id })
+        }
+        return b
+      }
+      function highlightHistory(index) {
+        const buttons = results.children
+        if (!buttons[index]) return
+        if (buttons[selected]) buttons[selected].className = ''
+        selected = index
+        buttons[index].className = 'active'
+        buttons[index].scrollIntoView?.({block: 'nearest'})
+      }
+      function renderHistory(index = 0) {
+        const term = search.value.trim().toLowerCase()
+        const matches = historyRows.filter(row => row.title.toLowerCase().includes(term))
+        results.replaceChildren()
+        for (const row of matches.slice(0, limit)) {
+          const b = recentButton(row, results)
+          if (row.id === currentThread) b.setAttribute('aria-current', 'true')
+        }
+        more.hidden = matches.length <= limit
+        if (!matches.length) make('div', term ? '没有匹配的聊天' : '当前项目还没有历史对话', results)
+        else highlightHistory(index)
+      }
+      search.oninput = () => { limit = 20; renderHistory() }
+      search.onkeydown = e => {
+        if (e.isComposing || !historyRows.length) return
+        if (e.key === 'Enter') results.children[selected]?.onclick?.()
+        if (['ArrowUp', 'ArrowDown'].includes(e.key)) {
+          e.preventDefault()
+          highlightHistory(selected + (e.key === 'ArrowDown' ? 1 : -1))
+        }
+      }
+      more.onclick = () => {
+        limit += 20
+        renderHistory(limit - 20)
+        search.focus()
+      }
+      function recentRows({ rows, total }) {
+        const list = q('#recents')
+        list.replaceChildren()
+        for (const row of rows) recentButton(row, list)
+        if (total) {
+          const all = make('button', '查看全部（' + total + ' 个）', list)
+          all.className = 'more'
+          all.onclick = openHistory
+        }
+      }
+      trigger.onclick = () => {
+        hidePermissions()
+        if (!picker.hidden) return dismiss()
+        trigger.setAttribute('aria-expanded', 'true')
+        picker.hidden = false
+        page('pending')
+        api.postMessage({ type: 'model' })
+      }
+      document.addEventListener('pointerdown', (e) => {
+        if (!recentPanel.hidden && !recentPanel.contains(e.target) && !historyButton.contains(e.target)) closeHistory()
+        if (!addPanel.hidden && !addPanel.contains(e.target) && !addButton.contains(e.target)) closeAdd()
+        if (!permissions.hidden && !permissions.contains(e.target) && !permission.contains(e.target))
+          hidePermissions()
+        if (
+          !picker.hidden &&
+          !picker.contains(e.target) &&
+          !trigger.contains(e.target)
+        )
+          dismiss()
+      })
+      document.addEventListener('keydown', (e) => {
+        if (!recentPanel.hidden && e.key === 'Escape' && !e.isComposing) {
+          closeHistory()
+          historyButton.focus()
+          return
+        }
+        if (!permissions.hidden && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
+          e.preventDefault()
+          const options = Object.keys(modes).map((key) => q('#allow-' + key))
+          const offset = e.key === 'ArrowDown' ? 1 : -1
+          options[(options.indexOf(e.target) + offset + options.length) % options.length].focus()
+          return
+        }
+        if (e.key === 'Escape' && !permissions.hidden) {
+          hidePermissions()
+          permission.focus()
+          return
+        }
+        if (e.key === 'Escape' && !picker.hidden) {
+          if (!q('#choices').hidden) {
+            page('levels')
+            q('#choose').focus()
+          } else {
+            dismiss()
+            trigger.focus()
+          }
+        }
+      })
+
+      function refresh() {
+        const b = q('#action')
+        b.title = busy ? '停止生成' : '发送'
+        b.replaceChildren(icon(busy ? 'stop' : 'send'))
+        b.disabled = !busy && !promptText().trim()
+        if (busy) hidePermissions()
+        for (const id of ['recent', 'fresh', 'model', 'attach', 'permission'])
+          q('#' + id).disabled = busy
+      }
+      const composer = q('#composer')
+      const mime = [
+        'application/vnd.code.uri-list',
+        'text/uri-list',
+        'resourceurls',
+        'codeeditors',
+        'text/plain',
+      ]
+      function drag(e) {
+        if (
+          !mime.some((m) => Array.from(e.dataTransfer?.types || []).includes(m))
+        )
+          return
+        e.preventDefault()
+        e.stopPropagation()
+        e.dataTransfer.dropEffect = 'copy'
+        composer.className = 'dropping'
+      }
+      document.addEventListener('dragenter', drag)
+      document.addEventListener('dragover', drag)
+      document.addEventListener('dragleave', (e) => {
+        if (!e.relatedTarget) composer.className = ''
+      })
+      document.addEventListener('dragend', () => {
+        composer.className = ''
+      })
+      document.addEventListener('drop', (e) => {
+        composer.className = ''
+        e.preventDefault()
+        e.stopPropagation()
+        const dt = e.dataTransfer
+        if (!dt) return
+        let text = dt.getData(mime[0]) || dt.getData('text/uri-list')
+        if (!text) {
+          try {
+            const data = JSON.parse(dt.getData('resourceurls') || '[]')
+            if (Array.isArray(data))
+              text = data.filter((x) => typeof x === 'string').join('\n')
+          } catch {}
+        }
+        if (!text) {
+          try {
+            text = JSON.parse(dt.getData('codeeditors') || '[]')
+              .map((x) => x.resource)
+              .filter((u) => u?.scheme === 'vscode-remote')
+              .map(
+                (u) =>
+                  'vscode-remote://' +
+                  u.authority +
+                  u.path.split('/').map(encodeURIComponent).join('/'),
+              )
+              .join('\n')
+          } catch {}
+        }
+        if (!text) text = dt.getData('text/plain')
+        api.postMessage({ type: 'drop', text })
+      })
+      const addPanel = q('#addPanel'), addButton = q('#attach')
+      let mention, requestId = 0, searchTimer, activeRow = 0, actions = []
+      function closeAdd() {
+        clearTimeout(searchTimer)
+        requestId++
+        mention = null
+        addPanel.hidden = true
+        addButton.setAttribute('aria-expanded', 'false')
+      }
+      function highlight(index) {
+        if (!actions.length) return
+        activeRow = (index + actions.length) % actions.length
+        actions.forEach((b, i) => b.className = i === activeRow ? 'active' : '')
+        actions[activeRow].scrollIntoView?.({ block: 'nearest' })
+      }
+      function addRow(symbol, title, hint, run) {
+        const b = make('button', '', addPanel)
+        const index = actions.push(b) - 1
+        b.append(icon(symbol))
+        make('span', title, b).className = 'ellipsis'
+        if (hint) make('small', hint, b)
+        b.onpointermove = () => { if (index !== activeRow) highlight(index) }
+        b.onmousedown = e => e.preventDefault()
+        b.onclick = run
+        b.title = title
+      }
+      // Count each atomic reference as one character when locating @ queries.
+      let savedRange = null
+      function part(node, sending) {
+        if (node.file) return sending ? '「' + node.file + '」' : '\uFFFC'
+        return node.nodeName === 'BR' ? '' : node.textContent
+      }
+      function promptText(sending = false) {
+        return Array.from(box.childNodes, node => part(node, sending)).join('')
+      }
+      function rememberCaret() {
+        const sel = window.getSelection()
+        if (sel.rangeCount && box.contains(sel.anchorNode) && box.contains(sel.focusNode))
+          savedRange = sel.getRangeAt(0).cloneRange()
+      }
+      document.addEventListener('selectionchange', rememberCaret)
+      function caret() {
+        rememberCaret()
+        if (!savedRange) return promptText().length
+        const {startContainer: node, startOffset: offset} = savedRange
+        let pos = 0
+        for (const [i, child] of Array.from(box.childNodes).entries()) {
+          if (node === box && offset === i) return pos
+          if (child === node) return pos + offset
+          pos += part(child).length
+        }
+        return pos
+      }
+      function insertNode(node, start, end) {
+        const range = savedRange?.cloneRange() || document.createRange()
+        if (!savedRange) {
+          range.selectNodeContents(box)
+          range.collapse(false)
+        }
+        if (start != null) {
+          let pos = 0
+          for (const child of box.childNodes) {
+            const next = pos + part(child).length
+            if (child.nodeType === 3) {
+              if (start >= pos && start < next) range.setStart(child, start - pos)
+              if (end > pos && end <= next) range.setEnd(child, end - pos)
+            }
+            pos = next
+          }
+        } else range.collapse(false)
+        range.deleteContents()
+        range.insertNode(node)
+        range.setStartAfter(node)
+        range.collapse(true)
+        box.focus()
+        const sel = window.getSelection()
+        sel.removeAllRanges()
+        sel.addRange(range)
+        savedRange = range.cloneRange()
+        node.scrollIntoView?.({block:'nearest'})
+        refresh()
+      }
+      function replaceMention(value) {
+        insertNode(document.createTextNode(value), mention?.start, mention?.end)
+      }
+      function removeFile(file) {
+        for (const node of Array.from(box.childNodes))
+          if (node.file === file) node.remove()
+        files.delete(file)
+        chips()
+        refresh()
+        box.focus()
+      }
+      function insertFile(file) {
+        if (files.has(file)) return
+        const chip = document.createElement('span')
+        chip.className = 'ref'
+        chip.contentEditable = 'false'
+        chip.file = chip.title = file
+        chip.append(icon('close'), icon(file.endsWith('/') ? 'folder' : 'file'))
+        make('span', file.replace(/\/$/, '').split('/').pop() || file, chip)
+        chip.onmousedown = e => e.preventDefault()
+        chip.onclick = () => removeFile(file)
+        files.add(file)
+        insertNode(chip)
+        chips()
+      }
+      function chooseRef(kind, path) {
+        if (mention) replaceMention('')
+        closeAdd()
+        box.focus()
+        api.postMessage({ type: 'attach', kind, path })
+      }
+      function showAdd(token = null) {
+        closeAdd()
+        dismiss()
+        hidePermissions()
+        mention = token
+        addPanel.hidden = false
+        addButton.setAttribute('aria-expanded', 'true')
+        addPanel.replaceChildren()
+        addPanel.scrollTop = 0
+        activeRow = 0
+        actions = []
+        if (!token?.query) {
+          make('div', '添加', addPanel)
+          addRow('file', '文件', '从远程工作区选择', () => chooseRef('file'))
+          addRow('folder', '文件夹', '引用整个目录路径', () => chooseRef('folder'))
+          addRow('mark', '当前文件', '引用正在编辑的文件', () => chooseRef('editor'))
+          addRow('folder', '项目根目录', './', () => chooseRef('path', './'))
+          make('div', '快捷提示', addPanel)
+          for (const [symbol, title, hint, text] of [
+            ['branch', '目标', '描述任务和验收条件', '我的目标是：'],
+            ['test', '计划模式', '先拟定计划，等我确认', '请先给出分步计划，等我确认后再执行。任务是：'],
+            ['mark', '绘图', '生成 Mermaid 图表', '请用 Mermaid 绘制：'],
+          ]) addRow(symbol, title, hint, () => { replaceMention(text); closeAdd() })
+          highlight(0)
+        }
+        const caption = make('div', '正在读取远程目录…', addPanel)
+        const id = requestId
+        const query = token?.query || ''
+        searchTimer = setTimeout(() => api.postMessage({ type: 'suggest', query, id }), 110)
+        addPanel.caption = caption
+      }
+      function suggestions({id, items, error}) {
+        if (id !== requestId || addPanel.hidden) return
+        addPanel.caption.textContent = error || (items.length
+          ? '远程文件和文件夹 · 点击引用，按 → 进入文件夹'
+          : '无匹配项，请输入相对路径')
+        for (const path of items || []) {
+          const folder = path.endsWith('/')
+          addRow(folder ? 'folder' : 'file', path, folder ? '引用文件夹' : '', () => chooseRef('path', path))
+          if (folder) actions.at(-1).enterFolder = () => {
+            const start = mention?.start ?? caret()
+            replaceMention('@' + path)
+            showAdd({start, end: start + 1 + path.length, query: path})
+          }
+        }
+        highlight(activeRow)
+      }
+      addButton.onclick = () => {
+        if (!addPanel.hidden) return closeAdd()
+        box.focus()
+        showAdd()
+      }
+      function inputChanged(e) {
+        const current = Array.from(box.childNodes, n => n.file).filter(Boolean)
+        if (files.size !== current.length || current.some(f => !files.has(f))) {
+          files = new Set(current)
+          chips()
+        }
+        if (!promptText() && !e?.isComposing) { box.replaceChildren(); savedRange = null }
+        refresh()
+        if (busy || e?.isComposing) return closeAdd()
+        const end = caret()
+        const start = promptText().lastIndexOf('@', end - 1)
+        const query = promptText().slice(start + 1, end)
+        const continued = mention?.start === start
+        if (start < 0 || start >= end || (!continued && /[a-zA-Z0-9._%+-]/.test(promptText()[start - 1] || '')) ||
+            /[\n@\uFFFC]/.test(query) || /\s$/.test(query)) return closeAdd()
+        showAdd({start, end, query})
+      }
+      function chips() {
+        q('#context').replaceChildren()
+        for (const file of files) {
+          const basename = path => path.replace(/\/$/, '').split('/').pop() + (path.endsWith('/') ? '/' : '')
+          const base = basename(file)
+          const same = [...files].some(
+            (x) => x !== file && basename(x) === base,
+          )
+          const b = make('button', (same ? file : base) + ' ×', q('#context'))
+          b.prepend(icon(file.endsWith('/') ? 'folder' : 'file'))
+          b.title = file
+          b.onclick = () => {
+            removeFile(file)
+          }
+        }
+      }
+      const steps = new Map()
+      const ops = {
+        remote_run: '执行命令',
+        remote_read: '读取文件',
+        remote_write: '修改文件',
+        remote_list: '浏览目录',
+        remote_search: '搜索代码',
+      }
+      const stateLabels = {
+        starting: '处理中',
+        approval: '等待审批',
+        terminal: '启动终端',
+        running: '运行中',
+        ok: '成功',
+        failed: '失败',
+        unknown: '退出码未知',
+        denied: '已拒绝',
+        stopped: '已停止',
+      }
+      let batch, clock, started, elapsed
+      function duration(ms) {
+        if (ms == null) return ''
+        if (ms < 1000) return Math.round(ms) + ' ms'
+        const n = Math.floor(ms / 1000)
+        return n < 60
+          ? (ms / 1000).toFixed(1) + ' 秒'
+          : Math.floor(n / 60) + ' 分 ' + (n % 60) + ' 秒'
+      }
+      function tick() {
+        const now = Date.now()
+        if (elapsed)
+          elapsed.textContent =
+            '处理中，已用时 ' + Math.floor((now - started) / 1000) + ' 秒'
+        for (const step of steps.values())
+          if (!step.data.done)
+            step.duration.textContent = duration(now - step.start)
+      }
+      function finishSteps() {
+        clearInterval(clock)
+        if (elapsed)
+          elapsed.textContent = '已用时 ' + duration(Date.now() - started)
+        elapsed = null
+        for (const step of steps.values())
+          if (!step.data.done)
+            trace({
+              id: step.data.id,
+              state: 'stopped',
+              done: true,
+              ms: Date.now() - step.start,
+            })
+        batch = null
+        steps.clear()
+      }
+      function trace(p, history = false) {
+        let row = steps.get(p.id)
+        if (!row) {
+          if (!p.name) return
+          if (!batch) {
+            const parent = make('details')
+            parent.className = 'steps'
+            parent.open = !history && p.name !== 'remote_run'
+            const top = make('summary', '', parent)
+            top.append(icon('terminal'))
+            const label = make('span', '', top),
+              count = make('span', '', top)
+            count.className = 'count'
+            top.append(icon('down'))
+            batch = { parent, label, count, rows: [] }
+          }
+          const d = make('details', '', batch.parent)
+          const summary = make('summary', '', d)
+          summary.append(
+            icon(
+              p.name === 'remote_run'
+                ? 'terminal'
+                : p.name === 'remote_list'
+                  ? 'folder'
+                  : 'file',
+            ),
+          )
+          const title = make('span', '', summary)
+          title.className = 'target'
+          title.title = p.target
+          const time = make('span', '', summary)
+          time.className = 'duration'
+          summary.append(icon('down'))
+          const card = make('section', '', d),
+            bar = make(
+              'div',
+              p.name === 'remote_run' ? 'Shell' : ops[p.name],
+              card,
+            )
+          const command = make(
+            'pre',
+            (p.name === 'remote_run' ? '$ ' : '') + p.target,
+            card,
+          )
+          command.className = 'command'
+          const output = make('pre', '', card)
+          output.className = 'output'
+          const result = make('div', '', card)
+          result.className = 'result'
+          row = {
+            d,
+            title,
+            duration: time,
+            output,
+            result,
+            batch,
+            start: Date.now(),
+            data: {},
+          }
+          copy(bar, () =>
+            [command.textContent, row.data.output].filter(Boolean).join('\n'),
+          )
+          steps.set(p.id, row)
+          batch.rows.push(row)
+          d.open = false
+        }
+        const data = Object.assign(row.data, p)
+        const op = ops[data.name] || data.name
+        row.d.className = 'step ' + data.state
+        if (!history && data.name !== 'remote_run' && data.done && data.state === 'failed')
+          row.d.open = true
+        const label = stateLabels[data.state] || data.state
+        const prefix =
+          data.state === 'ok'
+            ? data.name === 'remote_run'
+              ? '已运行'
+              : op
+            : label + ' · ' + op
+        row.title.textContent = prefix + ' ' + data.target
+        row.duration.textContent = duration(data.ms)
+        const out = row.output
+        const stick = out.scrollHeight - out.scrollTop - out.clientHeight < 24
+        if (p.output !== undefined || data.done)
+          out.textContent = data.output || (data.done ? '（无输出）' : '')
+        if (stick) out.scrollTop = out.scrollHeight
+        row.result.textContent =
+          (data.code != null ? '退出码 ' + data.code + ' · ' : '') +
+          (data.state === 'ok' ? '✓ ' : '') +
+          label
+        const g = row.batch
+        const allShell = g.rows.every((r) => r.data.name === 'remote_run')
+        const active = g.rows.some((r) => !r.data.done)
+        g.label.textContent = allShell
+          ? active
+            ? '正在执行命令'
+            : '命令记录'
+          : active
+            ? '工具调用中'
+            : '工具调用记录'
+        const failed = g.rows.filter((r) =>
+          ['failed', 'denied', 'stopped'].includes(r.data.state),
+        ).length
+        g.count.textContent =
+          g.rows.length + ' 次' + (failed ? ' · ' + failed + ' 次未成功' : '')
+      }
+
+      function status(text) {
+        q('#status').hidden = !text
+        q('#status').textContent = text
+      }
+      window.addEventListener('message', ({ data: { type, text } }) => {
+        if (type === 'suggestions') return suggestions(text)
+        if (['reset', 'user', 'replay', 'file'].includes(type)) closeAdd()
+        if (type === 'mode') return showMode(text)
+        if (type === 'historyList') {
+          historyRows = text.rows
+          currentThread = text.current
+          return renderHistory()
+        }
+        if (type === 'reset' || type === 'replay') closeHistory()
+        if (type === 'recents') return recentRows(text)
+        const follow =
+          main.scrollHeight - main.scrollTop - main.clientHeight < 65
+        if (stream && ['idle', 'reset', 'replay', 'user', 'error'].includes(type))
+          finishStream()
+        if (type === 'trace') {
+          trace(text)
+          if (follow) main.scrollTop = main.scrollHeight
+          return
+        }
+        if (['idle', 'reset', 'user', 'replay'].includes(type)) finishSteps()
+        if (['delta', 'end', 'error'].includes(type)) batch = null
+        if (type === 'catalog') {
+          catalog = text.items
+          const item = catalog.find((x) => x.id === text.current?.model)
+          if (item) showLevels(item, text.current.effort, false)
+          else if (!picker.hidden) showList()
+          return
+        }
+        if (['user', 'error', 'reset', 'replay'].includes(type)) dismiss()
+        if (type === 'idle' && !q('#pending').hidden) dismiss()
+        if (type === 'replay') {
+          log.replaceChildren()
+          stream = null
+          q('#start').hidden = true
+          q('#title').textContent =
+            text.find((m) => m.type === 'user')?.text.split('\n')[0] ||
+            '历史对话'
+          for (const m of text) {
+            if (m.type === 'trace') {
+              trace(m.text, true)
+              continue
+            }
+            batch = null
+            if (m.type === 'end') render(make('article'), m.text)
+            else if (m.type === 'tool') make('summary', m.text, make('details'))
+            else make('article', m.text).className = m.type
+          }
+          steps.clear()
+          batch = null
+          main.scrollTop = main.scrollHeight
+        } else if (type === 'host') {
+          q('#title').title = text
+          q('#mark').title = text
+          q('#destination').textContent = text
+        } else if (type === 'model') label(...text.split(' · '))
+        else if (type === 'file') {
+          insertFile(text)
+        } else if (type === 'reset') {
+          log.replaceChildren()
+          q('#start').hidden = false
+          q('#title').textContent = '聊天'
+          box.replaceChildren()
+          savedRange = null
+          files.clear()
+          chips()
+          box.focus()
+        } else if (type === 'idle') {
+          busy = false
+          stream = null
+          status('')
+        } else if (type === 'loading') {
+          busy = true
+          status(text)
+        } else {
+          q('#start').hidden = true
+          if (type === 'user') {
+            if (!log.querySelector('.user'))
+              q('#title').textContent = text.split('\n')[0]
+            busy = true
+            box.replaceChildren()
+            savedRange = null
+            files.clear()
+            chips()
+            status('')
+            make('article', text).className = 'user'
+            started = Date.now()
+            elapsed = make('div')
+            elapsed.className = 'elapsed'
+            tick()
+            clock = setInterval(tick, 1000)
+          } else if (type === 'delta') {
+            status('')
+            stream ??= make('article')
+            draft += text
+            if (!repaint) repaint = setTimeout(() => {
+              repaint = null
+              const pinned = main.scrollHeight - main.scrollTop - main.clientHeight < 65
+              render(stream, draft, false)
+              if (pinned) main.scrollTop = main.scrollHeight
+            }, 120)
+          } else if (type === 'end') {
+            finishStream(text)
+          } else if (type === 'tool') {
+            const d = make('details'),
+              [op, ...rest] = text.split(/\s+/)
+            const label =
+              {
+                remote_read: '读取',
+                remote_list: '浏览',
+                remote_search: '搜索',
+                remote_write: '修改',
+                remote_run: '执行命令',
+                exit: '退出码',
+              }[op] || op
+            make(
+              'summary',
+              label +
+                '  ' +
+                (op === 'exit' ? rest[0] : rest.join(' ').slice(0, 62)),
+              d,
+            )
+            make('pre', text, d)
+            status('正在处理…')
+          } else if (type === 'error') make('article', text).className = 'error'
+        }
+        refresh()
+        if (follow || type === 'user') main.scrollTop = main.scrollHeight
+      })
+      const jump = q('#jump')
+      jump.append(icon('down'))
+      jump.onclick = () => {
+        main.scrollTop = main.scrollHeight
+        jump.hidden = true
+      }
+      if (typeof ResizeObserver !== 'undefined') {
+        let pinned = true
+        const updateScroll = () => {
+          pinned = main.scrollHeight - main.scrollTop - main.clientHeight < 65
+          jump.hidden = pinned
+        }
+        main.addEventListener('scroll', updateScroll)
+        new ResizeObserver(() => {
+          if (pinned) main.scrollTop = main.scrollHeight
+          updateScroll()
+        }).observe(main)
+        new ResizeObserver(updateScroll).observe(log)
+      }
+      box.oninput = inputChanged
+      box.oncompositionend = inputChanged
+      q('#action').onclick = () => {
+        if (busy) {
+          api.postMessage({ type: 'stop' })
+          return
+        }
+        if (promptText().trim())
+          api.postMessage({
+            type: 'ask',
+            text:
+              promptText(true) +
+              (files.size
+                ? '\n\n引用远程路径（以 / 结尾的是文件夹，请按需列目录和读取）：' + JSON.stringify([...files])
+                : ''),
+          })
+      }
+      box.onkeydown = (e) => {
+        if (e.key === 'Enter' && e.shiftKey && !e.isComposing) {
+          e.preventDefault()
+          document.execCommand('insertText', false, '\n')
+          return
+        }
+        if (!addPanel.hidden && !e.isComposing && !e.shiftKey) {
+          if (e.key === 'Escape') { e.preventDefault(); return closeAdd() }
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault()
+            return highlight(activeRow + (e.key === 'ArrowDown' ? 1 : -1))
+          }
+          if (e.key === 'ArrowRight' && actions[activeRow]?.enterFolder) {
+            e.preventDefault()
+            return actions[activeRow].enterFolder()
+          }
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            if (!actions.length) return closeAdd()
+            return actions[activeRow].onclick()
+          }
+          if (['ArrowLeft','ArrowRight','Home','End','Tab'].includes(e.key)) closeAdd()
+        }
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          e.preventDefault()
+          if (!busy) q('#action').click()
+        }
+      }
+      for (const id of ['fresh', 'settings'])
+        q('#' + id).onclick = () =>
+          api.postMessage({ type: id === 'fresh' ? 'new' : id })
+      refresh()
+      api.postMessage({ type: 'ready' })
+    </script>
+  </body>
+</html>

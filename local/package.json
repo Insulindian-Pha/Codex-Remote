@@ -1,0 +1,66 @@
+{
+  "name": "codex-remote-bridge",
+  "displayName": "Codex Remote Bridge",
+  "publisher": "local-dev",
+  "description": "Local Codex chat for Remote SSH projects. Automatically uses the active SSH workspace.",
+  "version": "0.4.15",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "main": "./extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onView:remoteBridge.chat",
+    "onView:remoteBridge.drop"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "remoteBridge",
+          "title": "Codex SSH",
+          "icon": "icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "remoteBridge": [
+        {
+          "id": "remoteBridge.chat",
+          "name": "远程开发",
+          "type": "webview",
+          "initialSize": 10
+        },
+        {
+          "id": "remoteBridge.drop",
+          "name": "引用文件和文件夹",
+          "initialSize": 1
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Codex Remote Bridge",
+      "properties": {
+        "remoteBridge.codexPath": {
+          "type": "string",
+          "default": "codex",
+          "scope": "machine",
+          "description": "本机 Codex 可执行文件路径"
+        },
+        "remoteBridge.nodePath": {
+          "type": "string",
+          "default": "node",
+          "scope": "machine",
+          "description": "本机 Node.js 可执行文件路径"
+        }
+      }
+    }
+  }
+}

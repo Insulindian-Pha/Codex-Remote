@@ -1,0 +1,423 @@
+const vm = require('node:vm'),
+  assert = require('node:assert/strict')
+const html = require('node:fs')
+  .readFileSync('local/chat.html', 'utf8')
+  .replace(
+    '/* MARKED_BUNDLE */',
+    () => require('node:fs').readFileSync('local/marked.js', 'utf8') + '\n;',
+  )
+class Element {
+  constructor(tag) {
+    this.style = {
+      setProperty(k, v) {
+        this[k] = v
+      },
+    }
+    this.tag = tag
+    this.children = []
+    this.textContent = ''
+
+  }
+  get childNodes() { return this.children }
+  get value() { return this.children.filter(n => n.nodeType === 3).map(n => n.textContent).join('') }
+  set value(text) { this.children = [textNode(text)] }
+  prepend(...children) {
+    this.children.unshift(...children)
+  }
+  append(...children) {
+    this.children.push(...children)
+  }
+  replaceChildren(...children) {
+    this.children = children
+  }
+  querySelector() {
+    return null
+  }
+  addEventListener(k, f) {
+    this[k] = f
+  }
+  setSelectionRange(start, end) {
+    this.selectionStart = start
+    this.selectionEnd = end
+  }
+  focus() {}
+  setAttribute() {}
+}
+const textNode = textContent => ({ nodeType: 3, textContent })
+class Range {
+  cloneRange() { return new Range() }
+  selectNodeContents() {}
+  collapse() {}
+  setStartAfter() {}
+  setStart(node, offset) { this.node = node; this.start = offset }
+  setEnd(node, offset) { this.end = offset }
+  deleteContents() {
+    if (this.node) this.node.textContent = this.node.textContent.slice(0,this.start) + this.node.textContent.slice(this.end)
+  }
+  insertNode(node) {
+    const children = q('#prompt').children
+    children.push(node)
+    node.remove = () => children.splice(children.indexOf(node), 1)
+  }
+}
+const events = {},
+  nodes = {},
+  messages = []
+let receive
+const q = (s) => {
+  if (s.startsWith('#'))
+    assert.ok(html.includes('id="' + s.slice(1).split(' ')[0] + '"'), s)
+  return (nodes[s] ??= new Element(s))
+}
+q('#picker').hidden = true
+q('#recentPanel').hidden = true
+vm.runInNewContext(html.match(/<script[^>]*>([\s\S]+)<\/script>/)[1], {
+  document: {
+    createTextNode: textNode, createRange: () => new Range(),
+    addEventListener: (k, f) => (events[k] = f),
+    querySelector: q,
+    querySelectorAll: () => [],
+    createElement: (t) => new Element(t),
+    createElementNS: (_, t) => new Element(t),
+  },
+  window: {
+    getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    addEventListener: (_, f) =>
+      (receive = (type, text) => f({ data: { type, text } })),
+  },
+  acquireVsCodeApi: () => ({ postMessage: (m) => messages.push(m) }),
+  ResizeObserver: class {
+    constructor(fn) {
+      this.fn = fn
+    }
+    observe(el) {
+      el.resize = this.fn
+    }
+  },
+  clearTimeout,
+  setTimeout,
+  setInterval,
+  clearInterval,
+})
+assert.equal(messages.pop().type, 'ready')
+receive('host', 'host · /home/fd/Documents/test')
+assert.equal(q('#title').title, 'host · /home/fd/Documents/test')
+q('#prompt').value = 'Read'
+receive('file', 'src/main.py')
+q('#prompt').oninput()
+q('#action').onclick()
+assert.match(messages.pop().text, /main.py/)
+receive('user', 'Read')
+q('#action').onclick()
+assert.equal(messages.pop().type, 'stop')
+receive('tool', 'remote_read src/main.py')
+receive('delta', 'First')
+receive('end', '**Example**\n\x60\x60\x60python\nprint(42)\n\x60\x60\x60')
+assert.ok(
+  q('#history')
+    .children.at(-1)
+    .children.some((c) => c.tag === 'section'),
+)
+receive('idle', '')
+receive('reset', '')
+assert.equal(q('#history').children.length, 0)
+console.log('UI message checks passed')
+q('#recent').onclick()
+assert.equal(messages.pop().type, 'recent')
+assert.equal(q('#recentPanel').hidden, false)
+receive('historyList', { rows: Array.from({length: 25}, (_, i) => ({
+  id: String(i), title: 'Chat ' + i, time: Date.now() - 38 * 60000
+})) })
+const results = q('#recentResults'), searchInput = q('#recentSearch')
+assert.equal(results.children.length, 20)
+assert.equal(results.children[0].children[1].textContent, '38 分钟前')
+q('#recentMore').onclick()
+assert.equal(results.children.length, 25)
+assert.equal(q('#recentMore').hidden, true)
+searchInput.value = 'CHAT 2'
+searchInput.oninput()
+assert.equal(results.children.length, 6)
+searchInput.onkeydown({key: 'ArrowDown', preventDefault() {}})
+searchInput.onkeydown({key: 'Enter'})
+assert.equal(messages.pop().id, '20')
+assert.equal(q('#recentPanel').hidden, true)
+receive('replay', [
+  { type: 'user', text: 'First task' },
+  { type: 'end', text: 'First answer' },
+])
+assert.equal(q('#title').textContent, 'First task')
+assert.equal(q('#history').children.length, 2)
+receive('idle', '')
+assert.equal(q('#recent').disabled, false)
+console.log('History picker and replay checks passed')
+q('#model').onclick()
+assert.equal(messages.pop().type, 'model')
+assert.equal(q('#picker').hidden, false)
+receive('loading', 'Loading')
+receive('catalog', {
+  items: [
+    {
+      id: 'astra',
+      label: 'GPT-6.3-Astra',
+      levels: ['low', 'medium', 'high'],
+      default: 'medium',
+      recommended: true,
+    },
+    {
+      id: 'sol',
+      label: 'GPT-6.1-Sol',
+      levels: ['low', 'high'],
+      default: 'high',
+    },
+  ],
+  current: { model: 'astra', effort: 'medium' },
+})
+receive('idle', '')
+assert.equal(q('#picker').hidden, false)
+assert.equal(q('#level').textContent, '中等')
+assert.equal(q('#position').style.width, '50%')
+assert.equal(q('#fill').children.length, 12)
+assert.equal(q('#modelBolt').hidden, true)
+const beforeLightning = messages.length
+q('#lightning').onclick()
+assert.equal(q('#track').className, 'lit')
+assert.equal(q('#modelBolt').hidden, false)
+assert.equal(q('#level').textContent, '中等')
+assert.equal(q('#position').style.width, '50%')
+q('#lightning').onclick()
+assert.equal(q('#modelBolt').hidden, true)
+assert.equal(messages.length, beforeLightning)
+console.log('Lightning animation toggles independently of model and effort')
+q('#effort').value = '0'
+q('#effort').oninput()
+assert.equal(messages.pop().effort, 'low')
+assert.equal(q('#model span').textContent, 'GPT-6.3 Astra 轻度')
+q('#choose').onclick()
+assert.equal(q('#choices').hidden, false)
+q('#choices').children.at(-1).onclick()
+assert.equal(messages.pop().model, 'sol')
+assert.equal(q('#level').textContent, '轻度')
+q('#restore').onclick()
+assert.equal(messages.pop().effort, 'high')
+q('#choose').onclick()
+events.keydown({ key: 'Escape' })
+assert.equal(q('#levels').hidden, false)
+events.keydown({ key: 'Escape' })
+assert.equal(q('#picker').hidden, true)
+console.log('Inline model list, effort slider, reset and Escape passed')
+q('#prompt').value = '分析这两个文件'
+const uri1 = 'vscode-remote://ssh-remote%2Btest/project/a/x.py'
+const uri2 = 'vscode-remote://ssh-remote%2Btest/project/b/x.py'
+const dt = {
+  'application/vnd.code.uri-list': uri1 + '\r\n' + uri2,
+  'text/uri-list': uri1,
+}
+const event = {
+  dataTransfer: { types: Object.keys(dt), getData: (k) => dt[k] || '' },
+  preventDefault() {},
+  stopPropagation() {},
+}
+events.dragover(event)
+assert.equal(q('#composer').className, 'dropping')
+events.drop(event)
+assert.equal(messages.pop().text, dt['application/vnd.code.uri-list'])
+receive('file', 'a/x.py')
+receive('file', 'a/x.py')
+receive('file', 'b/x.py')
+assert.equal(q('#prompt').value, '分析这两个文件')
+assert.equal(q('#context').children.length, 2)
+assert.equal(q('#context').children[0].textContent, 'a/x.py ×')
+q('#context').children[0].onclick()
+assert.equal(q('#context').children.length, 1)
+q('#action').onclick()
+assert.equal(messages.pop().text.split('\n')[0], '分析这两个文件「b/x.py」')
+q('#prompt').children.at(-1).onclick()
+assert.equal(q('#context').children.length, 0)
+console.log('Multi-drop, draft preservation, deduplication and removal passed')
+receive('user', '检查环境')
+receive('trace', {
+  id: 'one',
+  name: 'remote_run',
+  target: 'hostname',
+  state: 'starting',
+  ms: 0,
+})
+const group = q('#history').children.at(-1),
+  row = group.children[1],
+  card = row.children[1]
+assert.equal(group.open, false)
+assert.equal(row.open, false)
+receive('trace', { id: 'one', state: 'approval', ms: 1 })
+assert.match(card.children.at(-1).textContent, /等待审批/)
+receive('trace', { id: 'one', state: 'running', output: 'partial', ms: 500 })
+assert.equal(card.children[2].textContent, 'partial')
+assert.equal(group.open, false)
+assert.equal(row.open, false)
+group.open = true
+row.open = true
+receive('trace', {
+  id: 'one',
+  state: 'ok',
+  output: 'gpu',
+  code: 0,
+  ms: 1010,
+  done: true,
+})
+assert.match(card.children.at(-1).textContent, /退出码 0 · ✓ 成功/)
+receive('trace', {
+  id: 'two',
+  name: 'remote_run',
+  target: 'false',
+  state: 'failed',
+  code: 1,
+  ms: 60,
+  done: true,
+})
+assert.equal(group.open, true)
+assert.equal(row.open, true)
+assert.equal(group.children[2].open, false)
+assert.equal(group.children.length, 3)
+assert.equal(group.children[2].className, 'step failed')
+receive('idle', '')
+receive('replay', [
+  { type: 'user', text: '检查环境' },
+  {
+    type: 'trace',
+    text: {
+      id: 'one',
+      name: 'remote_run',
+      target: 'hostname',
+      state: 'ok',
+      output: 'gpu',
+      code: 0,
+      ms: 1000,
+      done: true,
+    },
+  },
+])
+assert.equal(q('#history').children.at(-1).open, false)
+console.log(
+  'Trace grouping, approval, streaming output, exit code and replay passed',
+)
+const tableText = [
+  '| 依赖 | 仓库要求 | wheel_train | him_origin（当前） |',
+  '|---|---|:---:|---:|',
+  '| Python | 3.8 | **✅ 3.8.20** | 3.8.20 |',
+  '| warp-lang | 1.4.2 | ❌ 未安装 | 1.10.1 |',
+  '',
+  '### 推荐运行方式',
+  '',
+  '- **运行 `train.py`**',
+  '',
+  '> 注意事项',
+  '',
+  '<img src=x onerror=alert(1)>',
+].join('\n')
+function tags(node) {
+  return node.children ? [node.tag, ...node.children.flatMap(tags)] : []
+}
+for (const type of ['end', 'replay', 'idle']) {
+  if (type === 'idle') receive('delta', tableText)
+  receive(
+    type,
+    type === 'replay'
+      ? [{ type: 'end', text: tableText }]
+      : type === 'end'
+        ? tableText
+        : '',
+  )
+  const tree = tags(q('#history').children.at(-1))
+  assert.equal(tree.filter((x) => x === 'th').length, 4)
+  assert.equal(tree.filter((x) => x === 'td').length, 8)
+  for (const t of ['h3', 'li', 'strong', 'code', 'blockquote'])
+    assert.ok(tree.includes(t), t)
+  assert.ok(!tree.includes('img'))
+}
+const view = q('main')
+Object.assign(view, { scrollHeight: 1500, scrollTop: 1100, clientHeight: 400 })
+view.scroll()
+view.clientHeight = 280
+view.resize()
+assert.equal(view.scrollTop, 1500)
+view.scrollTop = 40
+view.scroll()
+view.resize()
+assert.equal(view.scrollTop, 40)
+assert.equal(q('#jump').hidden, false)
+q('#jump').onclick()
+assert.equal(view.scrollTop, 1500)
+console.log('Markdown tables, safe rendering, scroll retention and jump passed')
+receive('reset', '')
+receive('recents', {
+  total: 8,
+  rows: [1, 2, 3].map((id) => ({
+    id: String(id),
+    title: 'Chat ' + id,
+    time: Date.now(),
+  })),
+})
+assert.equal(q('#recents').children.length, 4)
+q('#recents').children[1].onclick()
+assert.equal(messages.pop().id, '2')
+q('#recents').children[3].onclick()
+assert.equal(messages.pop().type, 'recent')
+events.keydown({key: 'Escape'})
+assert.equal(q('#recentPanel').hidden, true)
+q('#permission').onclick()
+assert.equal(q('#permissions').hidden, false)
+q('#allow-full').onclick()
+assert.equal(messages.pop().mode, 'full')
+assert.equal(q('#permission').textContent, '请求批准')
+receive('mode', 'full')
+assert.equal(q('#permission').textContent, '完全访问权限')
+q('#permission').onclick()
+events.keydown({ key: 'Escape' })
+assert.equal(q('#permissions').hidden, true)
+receive('mode', 'auto')
+assert.equal(q('#permission').textContent, '帮我批准')
+console.log('Recent chat shortcuts and approval menu passed')
+;(async () => {
+  const panel = q('#addPanel'),
+    box = q('#prompt')
+  q('#attach').onclick()
+  assert.equal(panel.hidden, false)
+  panel.children[2].onclick()
+  assert.equal(messages.pop().kind, 'folder')
+  function typeInput(value) {
+    box.value = value
+    box.setSelectionRange(value.length, value.length)
+    box.oninput()
+  }
+  typeInput('test@example.com')
+  assert.equal(panel.hidden, true)
+  typeInput('分析@')
+  assert.equal(panel.hidden, false)
+  assert.equal(panel.children[2].title, '文件夹')
+  const key = (key) => box.onkeydown({ key, preventDefault() {} })
+  key('Escape')
+  assert.equal(panel.hidden, true)
+  typeInput('分析@sr')
+  await new Promise((r) => setTimeout(r, 150))
+  const search = messages.pop()
+  assert.equal(search.query, 'sr')
+  receive('suggestions', { id: search.id, items: ['src/'] })
+  key('ArrowRight')
+  assert.equal(box.value, '分析@src/')
+  receive('suggestions', { id: search.id, items: ['ignored.py'] })
+  assert.equal(panel.children.length, 1)
+  await new Promise((r) => setTimeout(r, 150))
+  const next = messages.pop()
+  receive('suggestions', { id: next.id, items: ['src/utils/'] })
+  key('Enter')
+  assert.equal(messages.pop().path, 'src/utils/')
+  assert.equal(box.value, '分析')
+  for (const folder of ['src/utils/', 'lib/utils/', 'src/utils/'])
+    receive('file', folder)
+  assert.equal(q('#context').children.length, 2)
+  assert.equal(q('#context').children[0].textContent, 'src/utils/ ×')
+  q('#action').onclick()
+  assert.match(messages.pop().text, /src\/utils\//)
+  console.log(
+    'Add panel, @ completion, folder navigation, stale results and chips passed',
+  )
+})()

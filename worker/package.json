@@ -1,0 +1,25 @@
+{
+  "name": "codex-remote-worker",
+  "displayName": "Codex Remote Worker",
+  "publisher": "local-dev",
+  "description": "Remote SSH workspace tools for Codex Remote Bridge.",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:remoteBridgeWorker.info",
+    "onCommand:remoteBridgeWorker.call",
+    "onCommand:remoteBridgeWorker.stop"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  }
+}

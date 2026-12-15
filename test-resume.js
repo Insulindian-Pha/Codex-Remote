@@ -1,0 +1,61 @@
+const Client = require('./local/client'),
+  fs = require('node:fs'),
+  assert = require('node:assert/strict'),
+  { once } = require('node:events')
+const dir = fs.mkdtempSync('/tmp/cbr-session-')
+process.env.CODEX_HOME = dir
+process.env.OPENAI_BASE_URL = 'http://127.0.0.1:1/v1'
+process.env.OPENAI_API_KEY = 'offline-test'
+const client = () =>
+  new Client(
+    'codex',
+    process.execPath,
+    fs.mkdtempSync(dir + '/empty-'),
+    () => {},
+    () => {},
+  )
+;(async () => {
+  let c = client()
+  try {
+    const threadId = await c.start()
+    const { turn } = await c.request('turn/start', {
+      threadId,
+      input: [
+        { type: 'text', text: 'offline history check', text_elements: [] },
+      ],
+    })
+    await new Promise((r) => setTimeout(r, 350))
+    await c
+      .request('turn/interrupt', { threadId, turnId: turn.id })
+      .catch(() => {})
+    await new Promise((r) => setTimeout(r, 200))
+    c.close()
+    await once(c.p, 'close')
+    fs.rmSync(c.cwd, { recursive: true })
+    c = client()
+    assert.equal(await c.start(threadId), threadId)
+    const { History, transcript } = require('./local/history')
+    assert.equal(transcript(c.turns)[0].text, 'offline history check')
+    const store = new Map()
+    const state = {
+      get: (key, value) => store.get(key) || value,
+      update: (key, value) => store.set(key, value),
+    }
+    const history = new History(state)
+    await history.remember('ssh-remote+a/project', threadId, 'First question')
+    await history.remember('ssh-remote+a/project', threadId, 'Next question')
+    assert.equal(
+      new History(state).list('ssh-remote+a/project')[0].title,
+      'First question',
+    )
+    assert.equal(history.list('ssh-remote+b/project').length, 0)
+    assert.equal(history.list('ssh-remote+a/other').length, 0)
+    console.log(
+      'Native thread resume, history index and workspace isolation passed',
+    )
+  } finally {
+    c.close()
+    await once(c.p, 'close')
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})()
