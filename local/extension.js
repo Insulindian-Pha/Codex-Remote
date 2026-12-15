@@ -127,7 +127,7 @@ class Chat {
     this.view = view
     const w = view.webview
     w.options = { enableScripts: true, localResourceRoots: [] }
-    w.onDidReceiveMessage((m) => {
+    w.onDidReceiveMessage(async (m) => {
       if (this.view !== view) return
       if (m.type === 'approvalDecision') {
         this.finishApproval(m.id, m.allow === true, m.similar === true)
@@ -165,7 +165,10 @@ class Chat {
         const s = this.session
         const item = s?.catalog?.find((x) => x.id === m.model)
         if (!item || !item.levels.includes(m.effort)) return
-        s.options = { model: item.id, effort: m.effort }
+        s.options = {
+          model: item.id, effort: m.effort,
+          serviceTier: m.fast === true && item.fastTier ? item.fastTier : 'default',
+        }
       }
       if (m.type === 'suggest' && !this.busy)
         drop.choices(v, m.query).then(
@@ -179,6 +182,23 @@ class Chat {
       if (m.type === 'new') {
         this.close()
         this.post('reset', '')
+      }
+      if (m.type === 'pauseGoal' && !this.busy && this.session?.goalActive) {
+        const s = this.session
+        this.busy = true
+        try {
+          await s.client.request('thread/goal/set', {
+            threadId: s.threadId, origin: 'user', status: 'paused',
+          })
+          if (this.session === s) {
+            s.goalActive = false
+            this.post('taskMode', m.next === 'plan' ? 'plan' : '')
+          }
+        } catch (e) {
+          if (this.session === s) this.post('error', e.message)
+        } finally {
+          if (this.session === s) this.busy = false
+        }
       }
       if (m.type === 'stop') {
         this.finishApproval(this.pendingApproval?.data.id)
@@ -199,7 +219,7 @@ class Chat {
         m.text.trim() &&
         !this.busy
       )
-        this.ask(m.text)
+        this.ask(m.text, m.taskMode)
     })
     view.onDidDispose(() => {
       this.view = null
@@ -300,6 +320,9 @@ class Chat {
             default: x.defaultReasoningEffort || null,
             levels: x.supportedReasoningEfforts.map((o) => o.reasoningEffort),
             recommended: x.isDefault,
+            fastTier: x.serviceTiers?.find(t => ['priority', 'fast'].includes(t.id))?.id
+              ?? (x.additionalSpeedTiers?.includes('fast') ? 'priority' : null),
+            defaultTier: x.defaultServiceTier,
           }))
         for (const m of s.catalog) if (!m.levels.length) m.levels = [m.default]
       }
@@ -358,6 +381,7 @@ class Chat {
       fs.rm(s.dir, { recursive: true, force: true, maxRetries: 3 }, () => {})
     }
     this.busy = false
+    this.post('fastMode', false)
     this.post('model', '默认模型')
     this.post('idle', '会话已结束')
   }
@@ -413,14 +437,21 @@ class Chat {
           this.close()
           return
         }
+        if (method === 'thread/goal/updated' || method === 'thread/goal/cleared')
+          this.syncGoal(s, p.goal)
+        if (method === 'item/plan/delta') this.post('delta', p.delta)
         if (method === 'item/agentMessage/delta') this.post('delta', p.delta)
-        if (method === 'item/completed' && p.item?.type === 'agentMessage')
+        if (method === 'item/completed' && ['agentMessage', 'plan'].includes(p.item?.type))
           this.post('end', p.item.text)
         if (method === 'bridge/error') this.post('error', p.message)
         if (method === 'error') this.post('error', p.error?.message)
         if (method === 'turn/started') {
           s.cancelled = false
           s.turn = p.turn.id
+          if (!this.busy) {
+            this.busy = true
+            this.post('loading', 'Codex 正在继续执行目标…')
+          }
         }
         if (method === 'turn/completed') {
           this.finishApproval(this.pendingApproval?.data.id)
@@ -432,8 +463,36 @@ class Chat {
       },
       invoke,
     ))
+    c.askQuestions = async ({ turnId, questions }) => {
+      const answers = Object.create(null)
+      const current = () => this.session === s && s.turn === turnId && !s.cancelled
+      for (const question of questions) {
+        if (!current()) break
+        const prompt = question.question
+        const title = question.header
+        let value
+        if (question.options?.length) {
+          const choices = question.options.map(({ label, description }) => ({ label, description }))
+          if (question.isOther) choices.push({ label: '其他…', custom: true })
+          const pick = await v.window.showQuickPick(choices, { title, placeHolder: prompt })
+          if (!pick || !current()) break
+          if (!pick.custom) value = pick.label
+        }
+        if (value === undefined)
+          value = await v.window.showInputBox({ title, prompt, password: question.isSecret })
+        if (!current() || value === undefined) break
+        answers[question.id] = { answers: [value] }
+      }
+      return answers
+    }
     s.threadId = await c.start(s.resumeId)
+    if (s.resumeId) {
+      const result = await c.request('thread/goal/get', { threadId: s.threadId })
+      this.syncGoal(s, result.goal)
+    }
     s.ready = true
+    if (this.session === s)
+      this.post('fastMode', ['priority', 'fast'].includes(s.options?.serviceTier ?? c.selection.serviceTier))
     if (this.session === s)
       this.post(
         'model',
@@ -485,7 +544,13 @@ class Chat {
       }
     }
   }
-  async ask(text) {
+  syncGoal(s, goal) {
+    if (this.session !== s) return
+    const active = goal?.status === 'active'
+    if (active || s.goalActive) this.post('taskMode', active ? 'goal' : '')
+    s.goalActive = active
+  }
+  async ask(text, taskMode) {
     if (
       !v.workspace.isTrusted ||
       v.env.remoteName !== 'ssh-remote' ||
@@ -516,7 +581,23 @@ class Chat {
         this.session !== s
       )
         throw Error('项目已变更')
+      if (taskMode === 'goal' && !s.goalActive) {
+        const result = await s.client.request('thread/goal/set', {
+          threadId: s.threadId, origin: 'user', status: 'active', objective: text.trim(),
+        })
+        if (this.session !== s) return
+        this.syncGoal(s, result.goal)
+      }
+      const selection = s.options || s.client.selection
       await s.client.request('turn/start', {
+        collaborationMode: {
+          mode: taskMode === 'plan' ? 'plan' : 'default',
+          settings: {
+            model: selection.model,
+            reasoning_effort: selection.effort ?? null,
+            developer_instructions: null,
+          },
+        },
         threadId: s.threadId,
         ...s.options,
         input: [

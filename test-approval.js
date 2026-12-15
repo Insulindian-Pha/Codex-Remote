@@ -87,6 +87,16 @@ send({ type: 'recent' })
 assert.equal(messages.at(-1).type, 'historyList')
 assert.deepEqual(messages.at(-1).text.rows.map(r => r.id), ['4', '3', '2', '1'])
 ;(async () => {
+  chat.session = { catalog: [{ id: 'astra', levels: ['low'], fastTier: 'priority' }] }
+  const select = fast => send({ type: 'selectModel', model: 'astra', effort: 'low', fast })
+  await select(true)
+  assert.equal(chat.session.options.serviceTier, 'priority')
+  await select(false)
+  assert.equal(chat.session.options.serviceTier, 'default')
+  chat.session.catalog[0].fastTier = null
+  await select(true)
+  assert.equal(chat.session.options.serviceTier, 'default')
+  chat.session = null
   await openAdd()
   assert.equal(dialog, undefined)
   assert.equal(messages.at(-1).type, 'openAddPanel')

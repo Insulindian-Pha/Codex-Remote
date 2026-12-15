@@ -39,7 +39,7 @@ function transcript(turns) {
           .join('\n')
           .replace(/^Current remote editor: ".*"\n/, '')
         if (text) out.push({ type: 'user', text })
-      } else if (item.type === 'agentMessage' && item.text)
+      } else if (['agentMessage', 'plan'].includes(item.type) && item.text)
         out.push({ type: 'end', text: item.text })
       else if (
         item.type === 'dynamicToolCall' &&

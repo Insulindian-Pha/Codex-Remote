@@ -3,7 +3,7 @@
   "displayName": "Codex Remote",
   "publisher": "local-dev",
   "description": "Local Codex chat for Remote SSH projects. Automatically uses the active SSH workspace.",
-  "version": "0.4.19",
+  "version": "0.4.23",
   "engines": {
     "vscode": "^1.95.0"
   },

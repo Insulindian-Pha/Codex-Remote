@@ -380,7 +380,12 @@
       #effort::-webkit-slider-thumb {
         appearance: none; width: 28px; height: 28px; background: transparent;
       }
-      #effort:focus-visible { outline: 1px solid var(--vscode-focusBorder, #68b6ff); outline-offset: 4px; }
+      /* VS Code outlines focused inputs even after pointer interaction. */
+      #effort:focus { outline: none !important; }
+      #track:has(#effort:focus-visible) #position::after {
+        outline: 2px solid var(--blue);
+        outline-offset: 2px;
+      }
       #pickTop #lightning[aria-pressed="true"] { color: #58b6ff; }
       #lightning[aria-pressed="true"] svg, #modelBolt svg { fill: currentColor; }
       #modelBolt { display: inline-flex; }
@@ -612,6 +617,8 @@
       #model span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
       #action { margin-left: 0; }
       #picker { left: auto; right: min(32px, 5%); width: min(256px, 95%); }
+      #taskMode svg { width: 15px; height: 15px; }
+      #taskMode:not([hidden]) { display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 4px; color: var(--vscode-textLink-foreground); }
       #permission { flex: none; border-radius: 15px; background: var(--soft); padding: 4px 8px; }
       #permission.full, #allow-full { color: var(--vscode-editorWarning-foreground, #dfad60); }
       #permissions {
@@ -787,6 +794,7 @@
           title="添加文件和文件夹（@）" aria-controls="addPanel" aria-expanded="false"
         ></button
         ><button id="permission" aria-expanded="false" aria-controls="permissions" aria-haspopup="menu">请求批准</button>
+        <button id="taskMode" hidden></button>
         <div id="permissions" role="menu" aria-label="如何批准 Codex 操作" hidden>
           <details id="scope"><summary>应如何批准 Codex 操作？<u>了解更多</u></summary>
             <div id="destination"></div>
@@ -813,8 +821,8 @@
             <div id="pickTop">
               <button
                 id="lightning" aria-pressed="false"
-                title="切换闪电动效（不改变推理强度）"
-                aria-label="闪电动效"
+                title="切换快速模式（可能消耗更多额度）"
+                aria-label="快速模式"
               ></button>
               <div>
                 <div id="level"></div>
@@ -875,9 +883,8 @@
         shield: 'M12 2l8 3v6q0 7-8 11-8-4-8-11V5Z M8 12l3 3 5-6',
         file: 'M5 2h9l5 5v15H5z M14 2v6h5M9 12h6m-6 4h6',
         folder: 'M2 6q0-2 2-2h6l2 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z',
-        branch:
-          'M6 3v12m0 0a3 3 0 1 0 0 6 3 3 0 1 0 0-6M6 15q12 0 12-6m0 0a3 3 0 1 0 0-6 3 3 0 1 0 0 6',
-        test: 'M8 3h8M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8',
+        goal: 'M21 11a9 9 0 1 1-8-8M17 12a5 5 0 1 1-5-5M12 12l5-5V4l3-3v3h3l-3 3h-3',
+        plan: 'M9 17c0-3-3-3.5-3-7a6 6 0 0 1 12 0c0 3.5-3 4-3 7ZM9.5 20h5M11 22.5h2M12 1v1M3.5 3.5 5 5M19 5l1.5-1.5M1 10h2M21 10h2',
         down: 'M7 10l5 5 5-5',
         copy: 'M8 8h12v13H8zM4 16H3V3h12v1',
       }
@@ -1058,16 +1065,19 @@
             type: 'selectModel',
             model: chosen.id,
             effort: level,
+            fast: !q('#modelBolt').hidden,
           })
       }
-      function showLevels(item, preferred, commit) {
+      function showLevels(item, preferred, commit, tier) {
         chosen = item
         const levels = item.levels
         q('#choose span').textContent = pretty(item.label)
         slider.max = String(levels.length - 1)
         q('#track').hidden = levels.length < 2
-        q('#lightning').disabled = q('#restore').disabled = levels.length < 2
-        if (levels.length < 2) illuminate(false)
+        q('#restore').disabled = levels.length < 2
+        lightning.disabled = !item.fastTier
+        const fast = commit ? !q('#modelBolt').hidden : ['fast', 'priority'].includes(tier ?? item.defaultTier)
+        illuminate(!!item.fastTier && fast)
         q('#ticks').replaceChildren()
         for (const value of levels) make('i', '', q('#ticks'))
         const index = levels.indexOf(preferred ?? item.default)
@@ -1122,6 +1132,8 @@
       }
       function illuminate(enabled) {
         lightning.setAttribute('aria-pressed', String(enabled))
+        lightning.title = lightning.disabled ? '当前模型未提供快速模式'
+          : enabled ? '关闭快速模式，恢复标准速度' : '开启快速模式（可能消耗更多额度）'
         q('#track').className = enabled ? 'lit' : ''
         q('#modelBolt').hidden = !enabled
       }
@@ -1131,7 +1143,11 @@
       q('#restore').onclick = () =>
         apply(Math.max(0, chosen.levels.indexOf(chosen.default)))
       illuminate(false)
-      lightning.onclick = () => illuminate(q('#modelBolt').hidden)
+      lightning.onclick = () => {
+        if (!chosen?.fastTier || busy) return
+        illuminate(q('#modelBolt').hidden)
+        apply(Number(slider.value))
+      }
       slider.oninput = () => apply(Number(slider.value))
       const permissions = q('#permissions'), permission = q('#permission')
       const modes = { ask: '请求批准', auto: '帮我批准', full: '完全访问权限' }
@@ -1305,7 +1321,7 @@
         b.replaceChildren(icon(busy ? 'stop' : 'send'))
         b.disabled = !busy && !promptText().trim()
         if (busy) hidePermissions()
-        for (const id of ['recent', 'fresh', 'model', 'attach', 'permission'])
+        for (const id of ['recent', 'fresh', 'model', 'attach', 'permission', 'taskMode'])
           q('#' + id).disabled = busy
       }
       const composer = q('#composer')
@@ -1495,12 +1511,8 @@
           addRow('folder', '文件夹', '引用整个目录路径', () => chooseRef('folder'))
           addRow('mark', '当前文件', '引用正在编辑的文件', () => chooseRef('editor'))
           addRow('folder', '项目根目录', './', () => chooseRef('path', './'))
-          make('div', '快捷提示', addPanel)
-          for (const [symbol, title, hint, text] of [
-            ['branch', '目标', '描述任务和验收条件', '我的目标是：'],
-            ['test', '计划模式', '先拟定计划，等我确认', '请先给出分步计划，等我确认后再执行。任务是：'],
-            ['mark', '绘图', '生成 Mermaid 图表', '请用 Mermaid 绘制：'],
-          ]) addRow(symbol, title, hint, () => { replaceMention(text); closeAdd() })
+          addRow('goal', '目标', activeGoal ? '暂停当前目标' : taskMode === 'goal' ? '取消设置目标' : '设置要持续追求的目标', () => toggleTask('goal'))
+          addRow('plan', '计划模式', taskMode === 'plan' ? '关闭计划模式' : '开启计划模式', () => toggleTask('plan'))
           highlight(0)
         }
         const caption = make('div', '正在读取远程目录…', addPanel)
@@ -1525,6 +1537,32 @@
         }
         highlight(activeRow)
       }
+      const taskButton = q('#taskMode')
+      let taskMode = '', activeGoal = false
+      function showTask(mode, active = false) {
+        taskMode = mode
+        activeGoal = active
+        taskButton.hidden = !mode
+        taskButton.replaceChildren()
+        if (mode) {
+          taskButton.append(icon(mode))
+          make('span', mode === 'plan' ? '计划 ×' : '目标 ×', taskButton)
+        }
+        taskButton.title = active ? '暂停当前目标' : mode === 'plan' ? '关闭计划模式' : '取消设置目标'
+        box.setAttribute('placeholder', mode === 'goal' && !active
+          ? '描述你的目标，并设定可衡量的预期成果'
+          : mode === 'plan' ? '描述要制定计划的任务…' : '随心提问，输入 @ 引用文件或文件夹')
+      }
+      function toggleTask(mode) {
+        if (busy) return
+        if (mention) replaceMention('')
+        closeAdd()
+        const next = mode === taskMode ? '' : mode
+        if (activeGoal) api.postMessage({ type: 'pauseGoal', next })
+        else showTask(next)
+        box.focus()
+      }
+      taskButton.onclick = () => toggleTask(taskMode)
       function openAddPanel() {
         if (busy) return
         closeHistory()
@@ -1785,6 +1823,8 @@
         } else if (e.key === 'Enter' && e.repeat) e.preventDefault()
       }
       window.addEventListener('message', ({ data: { type, text } }) => {
+        if (type === 'reset') showTask('')
+        if (type === 'taskMode') return showTask(text, text === 'goal')
         if (type === 'openAddPanel') return openAddPanel()
         if (type === 'approvalRequest') return showApproval(text)
         if (type === 'approvalClosed' && text === approvalId) return hideApproval()
@@ -1810,10 +1850,11 @@
         }
         if (['idle', 'reset', 'user', 'replay'].includes(type)) finishSteps()
         if (['delta', 'end', 'error'].includes(type)) batch = null
+        if (type === 'fastMode') return illuminate(text)
         if (type === 'catalog') {
           catalog = text.items
           const item = catalog.find((x) => x.id === text.current?.model)
-          if (item) showLevels(item, text.current.effort, false)
+          if (item) showLevels(item, text.current.effort, false, text.current.serviceTier)
           else if (!picker.hidden) showList()
           return
         }
@@ -1946,6 +1987,7 @@
         if (promptText().trim())
           api.postMessage({
             type: 'ask',
+            taskMode: activeGoal ? '' : taskMode,
             text:
               promptText(true) +
               (files.size
