@@ -3,7 +3,7 @@
   "displayName": "Codex Remote",
   "publisher": "local-dev",
   "description": "Local Codex chat for Remote SSH projects. Automatically uses the active SSH workspace.",
-  "version": "0.4.23",
+  "version": "0.6.4",
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -48,6 +48,12 @@
     "configuration": {
       "title": "Codex Remote",
       "properties": {
+        "remoteBridge.checkpoints": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "每轮在远端用户目录保存源码快照，用于恢复对话和代码。"
+        },
         "remoteBridge.codexPath": {
           "type": "string",
           "default": "codex",

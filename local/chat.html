@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'nonce-NONCE'; script-src 'nonce-NONCE'"
+      content="default-src 'none'; img-src data:; style-src 'nonce-NONCE'; script-src 'nonce-NONCE'"
     />
     <style nonce="NONCE">
       * {
@@ -116,6 +116,18 @@
         padding: 9px 13px;
         background: var(--soft);
       }
+      .user:has(.checkpoint) { position: relative; padding-right: 40px; }
+      .checkpoint { position: absolute; right: 6px; top: 5px; opacity: 0; transition: opacity .12s; }
+      .user:hover .checkpoint, .checkpoint:focus-visible { opacity: 1; }
+      .checkpoint:hover, .redo:hover { color: var(--vscode-textLink-foreground); }
+      #history > [data-faded="true"] { opacity: .48; transition: opacity .15s; }
+      #history > [data-faded="true"]:is(:hover,:focus-within) { opacity: .88; }
+      .user[data-faded="true"] .checkpoint { opacity: 1; }
+      .redo svg { transform: scaleX(-1); }
+      .markdown > .copy { display: inline-flex; vertical-align: middle; }
+      .markdown > .redo { display: none; margin-left: 4px; vertical-align: middle; }
+      .markdown[data-faded="true"] > .redo { display: inline-flex; }
+      #history[data-busy="true"] :is(.redo,.checkpoint) { visibility: hidden; }
       .error {
         color: var(--vscode-errorForeground, #e88);
       }
@@ -612,6 +624,11 @@
       #recents small { flex: none; color: var(--muted); font-size: 12px; }
       #recents .more { color: var(--muted); font-size: 12px; width: auto; }
       #composer { border-radius: 21px; background: transparent; }
+      #pictures { display: flex; gap: 6px; overflow-x: auto; }
+      #pictures button { flex: none; padding: 3px; background: var(--soft); }
+      #pictures img, .user img { max-width: 100%; max-height: 160px; vertical-align: middle; }
+      #pictures img { width: 56px; height: 52px; object-fit: contain; }
+      #pictureError { color: var(--vscode-errorForeground); }
       #attach { flex: none; padding-inline: 3px; }
       #model { margin-left: auto; padding: 4px 6px; }
       #model span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -728,21 +745,30 @@
         overflow: auto;
         user-select: text;
       }
-      #approvalActions { justify-content: flex-end; flex-wrap: wrap; }
+      #approvalActions { position: relative; justify-content: flex-end; flex-wrap: wrap; }
       #approvalActions button { padding: 4px 10px; border-radius: 16px; gap: 7px; }
+      #directOption { display: flex; gap: 5px; align-items: center; font-size: 12px; color: var(--muted); margin-right: auto; cursor: pointer; }
+      #directOption input { margin: 0; accent-color: var(--vscode-button-background); }
+      #directRestore { border-top: 1px solid var(--line); margin-top: 4px; }
       #approvalGroup { gap: 0; border-radius: 16px; background: var(--vscode-button-secondaryBackground, var(--soft)); color: var(--vscode-button-secondaryForeground, var(--fg)); }
       #approvalGroup kbd { color: inherit; opacity: .8; }
       #approvalActions #approvalDetails { padding: 6px 8px; border-left: 1px solid var(--line); border-radius: 0 16px 16px 0; }
-      #approvalDetails[aria-expanded="true"] svg { transform: rotate(180deg); }
-      #approvalInfo { margin: 0 0 8px auto; width: fit-content; max-width: 100%; }
-      #allowSimilar {
-        display: flex; flex-direction: column; align-items: flex-start;
-        text-align: left; max-width: 100%; padding: 9px 12px;
-        color: var(--fg); border: 1px solid var(--line); border-radius: 12px;
-        background: var(--soft);
+      #approvalInfo {
+        position: absolute; z-index: 5; right: 0; bottom: calc(100% + 5px);
+        width: min(170px, 100%); padding: 3px; border-radius: 15px;
+        background: var(--vscode-menu-background, var(--vscode-editor-background, #202328));
+        border: 1px solid var(--line); box-shadow: 0 3px 12px #0002;
+        color: var(--vscode-menu-foreground, var(--fg)); font-size: 13px;
       }
-      #allowSimilar:hover { border-color: var(--vscode-focusBorder, var(--muted)); }
-      #ruleLabel { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; max-width: 100%; }
+      #approvalInfo button {
+        width: 100%; justify-content: flex-start; border-radius: 11px;
+        min-height: 27px; padding: 4px 9px;
+      }
+      #approvalInfo button:focus-visible { background: var(--soft); }
+      #similarRow { display: flex; align-items: center; }
+      #approvalInfo #allowSimilar { flex: 1; }
+      #ruleLabel { display: inline-flex; padding: 6px 9px; cursor: help; color: var(--muted); }
+      #ruleLabel svg { width: 14px; height: 14px; }
     </style>
   </head>
   <body>
@@ -770,20 +796,27 @@
       <div id="approvalHead"><span id="approvalKind"></span><span id="approvalLocation" class="ellipsis"></span></div>
       <div id="approvalQuestion"></div>
       <pre id="approvalCommand" dir="ltr"></pre>
-      <div id="approvalInfo" hidden>
-        <button id="allowSimilar"><span>允许类似的命令</span><span id="ruleLabel"></span></button>
-      </div>
       <div id="approvalActions">
-        <button id="denyOnce">拒绝 <kbd>Esc</kbd></button>
+        <div id="approvalInfo" role="menu" aria-label="批准选项" hidden>
+          <button id="menuOnce" role="menuitem">允许一次</button>
+          <div id="similarRow" role="none">
+            <button id="allowSimilar" role="menuitem" aria-describedby="ruleLabel">允许类似命令</button>
+            <span id="ruleLabel" role="img"></span>
+          </div>
+        </div>
+        <label id="directOption" hidden><input id="rememberDirect" type="checkbox">此项目下次不再询问</label>
+        <button id="denyOnce"><span id="denyLabel">拒绝</span> <kbd>Esc</kbd></button>
         <div id="approvalGroup">
-          <button id="allowOnce">允许一次 <kbd>↵</kbd></button>
-          <button id="approvalDetails" aria-label="允许类似的命令" title="允许类似的命令" aria-controls="approvalInfo" aria-expanded="false"></button>
+          <button id="allowOnce"><span id="allowLabel">允许一次</span> <kbd>↵</kbd></button>
+          <button id="approvalDetails" aria-label="批准选项" title="批准选项" aria-haspopup="menu" aria-controls="approvalInfo" aria-expanded="false"></button>
         </div>
       </div>
     </div>
     <div id="composer">
       <div id="addPanel" role="group" aria-label="添加文件和文件夹" hidden></div>
       <div id="context"></div>
+      <div id="pictures"></div>
+      <div id="pictureError" role="alert"></div>
       <div id="prompt" contenteditable="plaintext-only" role="textbox" aria-multiline="true"
         aria-label="发送给 Codex"
         placeholder="随心提问，输入 @ 引用文件或文件夹"
@@ -803,6 +836,7 @@
           <button id="allow-ask" role="menuitemradio"><span>请求批准<small>每次执行命令和写入前询问</small></span></button>
           <button id="allow-auto" role="menuitemradio"><span>帮我批准<small>仅自动批准 pwd、whoami、hostname 和常用 ls 命令</small></span></button>
           <button id="allow-full" role="menuitemradio"><span>完全访问权限<small>当前对话可直接执行远端命令和写入文件</small></span></button>
+          <button id="directRestore" role="menuitemcheckbox" aria-checked="false"><span>单击恢复检查点<small>此项目的回退和恢复跳过确认，仍检查文件冲突</small></span></button>
         </div>
         <button
           id="model"
@@ -862,6 +896,7 @@
         log = q('#history'),
         main = q('main')
       const paths = {
+        info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5M12 7.5v.5',
         close: 'M5 5l14 14M19 5L5 19',
         hand: 'M7 12V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-7a1.5 1.5 0 0 1 3 0v8-5a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-12 5l-5-7q0-3 3-1l2 2Z',
         bolt: 'M13 2 4 14h7l-1 8 10-13h-7z',
@@ -1180,6 +1215,14 @@
           api.postMessage({ type: 'mode', mode: key })
         }
       }
+      const directButton = q('#directRestore')
+      let directRestore = false
+      directButton.prepend(icon('undo'))
+      directButton.onclick = () => {
+        hidePermissions()
+        permission.focus()
+        api.postMessage({type:'setDirectRestore', enabled: !directRestore})
+      }
       showMode('ask')
       const recentPanel = q('#recentPanel'), search = q('#recentSearch'),
         results = q('#recentResults'), more = q('#recentMore'), historyButton = q('#recent')
@@ -1275,6 +1318,8 @@
         api.postMessage({ type: 'model' })
       }
       document.addEventListener('pointerdown', (e) => {
+        if (!approvalMenu.hidden && !approvalMenu.contains(e.target) && !detailsButton.contains(e.target))
+          setDetails(false)
         if (!recentPanel.hidden && !recentPanel.contains(e.target) && !historyButton.contains(e.target)) closeHistory()
         if (!addPanel.hidden && !addPanel.contains(e.target) && !addButton.contains(e.target)) closeAdd()
         if (!permissions.hidden && !permissions.contains(e.target) && !permission.contains(e.target))
@@ -1294,7 +1339,7 @@
         }
         if (!permissions.hidden && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
           e.preventDefault()
-          const options = Object.keys(modes).map((key) => q('#allow-' + key))
+          const options = Object.keys(modes).map((key) => q('#allow-' + key)).concat(directButton)
           const offset = e.key === 'ArrowDown' ? 1 : -1
           options[(options.indexOf(e.target) + offset + options.length) % options.length].focus()
           return
@@ -1315,11 +1360,62 @@
         }
       })
 
+      const pictures = new Set()
+      const ready = () => (promptText().trim() || pictures.size) &&
+        [...pictures].every(pic => pic.url)
+      function clearPictures() {
+        pictures.clear()
+        q('#pictures').replaceChildren()
+        q('#pictureError').textContent = ''
+      }
+      box.onpaste = e => {
+        const images = Array.from(e.clipboardData?.files || []).filter(f => f.type.startsWith('image/'))
+        if (!images.length) return
+        e.preventDefault()
+        const error = q('#pictureError')
+        error.textContent = ''
+        for (const file of images) {
+          if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+            error.textContent = '请粘贴 PNG、JPEG、WebP 或 GIF 图片'
+            continue
+          }
+          if (pictures.size >= 6 || file.size + [...pictures].reduce((n,p) => n + p.size, 0) > 12 * 1024 ** 2) {
+            error.textContent = '每条消息最多 6 张图片，合计不超过 12 MB'
+            continue
+          }
+          const pic = { size: file.size }
+          pictures.add(pic)
+          const button = make('button', '× ', q('#pictures'))
+          button.title = '移除图片'
+          const img = make('img', '', button)
+          img.alt = file.name || '粘贴的图片'
+          button.onclick = () => {
+            pictures.delete(pic)
+            button.remove()
+            refresh()
+            box.focus()
+          }
+          const reader = new FileReader()
+          reader.onerror = () => {
+            if (!pictures.has(pic)) return
+            button.onclick()
+            error.textContent = '图片读取失败，请重新粘贴'
+          }
+          reader.onload = () => {
+            if (!pictures.has(pic)) return
+            img.src = pic.url = reader.result
+            refresh()
+          }
+          reader.readAsDataURL(file)
+        }
+        refresh()
+      }
       function refresh() {
+        log.setAttribute('data-busy', String(busy))
         const b = q('#action')
         b.title = busy ? '停止生成' : '发送'
         b.replaceChildren(icon(busy ? 'stop' : 'send'))
-        b.disabled = !busy && !promptText().trim()
+        b.disabled = !busy && !ready()
         if (busy) hidePermissions()
         for (const id of ['recent', 'fresh', 'model', 'attach', 'permission', 'taskMode'])
           q('#' + id).disabled = busy
@@ -1767,6 +1863,8 @@
         q('#status').textContent = text
       }
       const approval = q('#approval'), allowOnce = q('#allowOnce'), detailsButton = q('#approvalDetails')
+      const approvalMenu = q('#approvalInfo'), menuOnce = q('#menuOnce'), similar = q('#allowSimilar')
+      q('#ruleLabel').append(icon('info'))
       let approvalId = null
       detailsButton.append(icon('down'))
       function setDetails(open) {
@@ -1775,9 +1873,20 @@
       }
       detailsButton.onclick = () => {
         setDetails(q('#approvalInfo').hidden)
-        if (!q('#approvalInfo').hidden) q('#allowSimilar').focus()
+        if (!approvalMenu.hidden) menuOnce.focus({preventScroll: true})
       }
-      q('#allowSimilar').onclick = () => decide(true, true)
+      menuOnce.onclick = () => decide(true)
+      similar.onclick = () => decide(true, true)
+      approvalMenu.onkeydown = e => {
+        if (['ArrowDown', 'ArrowUp'].includes(e.key)) {
+          e.preventDefault()
+          ;(e.target === menuOnce ? similar : menuOnce).focus()
+        }
+      }
+      approvalMenu.onfocusout = e => {
+        if (!approvalMenu.contains(e.relatedTarget) && e.relatedTarget !== detailsButton)
+          setDetails(false)
+      }
       function showApproval(data) {
         closeHistory()
         closeAdd()
@@ -1785,15 +1894,22 @@
         dismiss()
         approvalId = data.id
         const run = data.name === 'remote_run'
-        q('#approvalKind').textContent = run ? '终端' : '文件写入'
-        q('#approvalKind').prepend(icon(run ? 'terminal' : 'file'))
+        const checkpoint = data.name === 'checkpoint'
+        q('#directOption').hidden = !checkpoint
+        q('#rememberDirect').checked = false
+        q('#allowLabel').textContent = checkpoint ? (data.redo ? '恢复到此轮' : '确认回退') : '允许一次'
+        q('#denyLabel').textContent = checkpoint ? '取消' : '拒绝'
+        q('#approvalKind').textContent = checkpoint ? '检查点' : run ? '终端' : '文件写入'
+        q('#approvalKind').prepend(icon(checkpoint ? 'undo' : run ? 'terminal' : 'file'))
         q('#approvalLocation').textContent = data.location
         q('#approvalLocation').title = data.location
-        q('#approvalQuestion').textContent = (data.reason ? data.reason + ' ' : '') +
+        q('#approvalQuestion').textContent = checkpoint ? data.question : (data.reason ? data.reason + ' ' : '') +
           (run ? '是否允许以 SSH 用户的完整权限执行以下命令？' : '是否允许保存以下远程修改？')
         q('#approvalCommand').textContent = data.detail
         detailsButton.hidden = !run
-        q('#ruleLabel').textContent = '仅限本次对话 · ' + (data.ruleLabel || '仅限完全相同的命令')
+        const scope = '仅限本次对话 · ' + (data.ruleLabel || '仅限完全相同的命令')
+        q('#ruleLabel').title = similar.title = scope
+        q('#ruleLabel').setAttribute('aria-label', scope)
         setDetails(false)
         approval.hidden = false
         approval.scrollTop = 0
@@ -1801,12 +1917,13 @@
         allowOnce.focus({preventScroll: true})
       }
       function hideApproval() {
+        setDetails(false)
         approvalId = null
         approval.hidden = true
       }
       function decide(allow, similar = false) {
         if (!approvalId) return
-        api.postMessage({type: 'approvalDecision', id: approvalId, allow, similar})
+        api.postMessage({type: 'approvalDecision', id: approvalId, allow, similar, direct: allow && !q('#directOption').hidden && q('#rememberDirect').checked})
         hideApproval()
         box.focus()
       }
@@ -1822,7 +1939,49 @@
           } else decide(false)
         } else if (e.key === 'Enter' && e.repeat) e.preventDefault()
       }
+      let latestQuestion
+      function markTurn(node, id, faded) {
+        if (!id) return
+        node.turnId = id
+        node.setAttribute('data-faded', String(faded))
+        const question = node.className === 'user'
+        if (!question && !(faded && node.className === 'markdown')) return
+        const b = node.turnAction || (node.turnAction = make('button', '', node))
+        b.className = question ? (faded ? 'checkpoint redo' : 'checkpoint') : 'redo'
+        b.title = faded ? '恢复到此轮结束' : 'Restore Checkpoint'
+        b.setAttribute('aria-label', faded ? b.title : '回退到这条消息之前')
+        b.replaceChildren(icon('undo'))
+        b.onclick = () => { if (!busy) api.postMessage({type:faded ? 'redo' : 'restore', id}) }
+      }
+      function updateTimeline(messages) {
+        const states = new Map(messages.filter(m => m.checkpoint).map(m => [m.turn, m.faded]))
+        const nodes = Array.from(log.children)
+        const ids = [...new Set(nodes.map(n => n.turnId).filter(Boolean))]
+        const expected = [...states.keys()]
+        if (!ids.length || ids.length !== states.size || ids.some((id,i) => id !== expected[i]))
+          return false
+        for (const node of nodes)
+          if (node.turnId) markTurn(node, node.turnId, states.get(node.turnId))
+        return true
+      }
       window.addEventListener('message', ({ data: { type, text } }) => {
+        if (type === 'timeline') {
+          if (updateTimeline(text)) return
+          type = 'replay'
+        }
+        if (type === 'directRestore') {
+          directRestore = text === true
+          directButton.className = directRestore ? 'selected' : ''
+          directButton.setAttribute('aria-checked', String(directRestore))
+          return
+        }
+        if (type === 'checkpoint') {
+          const nodes = Array.from(log.children)
+          const start = nodes.indexOf(latestQuestion)
+          if (start >= 0) for (const node of nodes.slice(start)) markTurn(node, text, false)
+          return
+        }
+        if (type === 'reset' || type === 'replay') latestQuestion = null
         if (type === 'reset') showTask('')
         if (type === 'taskMode') return showTask(text, text === 'goal')
         if (type === 'openAddPanel') return openAddPanel()
@@ -1870,12 +2029,18 @@
           for (const m of text) {
             if (m.type === 'trace') {
               trace(m.text, true)
+              if (batch) markTurn(batch.parent, m.checkpoint, m.faded)
               continue
             }
             batch = null
-            if (m.type === 'end') render(make('article'), m.text)
-            else if (m.type === 'tool') make('summary', m.text, make('details'))
-            else make('article', m.text).className = m.type
+            const node = make(m.type === 'tool' ? 'details' : 'article')
+            if (m.type === 'end') render(node, m.text)
+            else if (m.type === 'tool') make('summary', m.text, node)
+            else {
+              node.textContent = m.text
+              node.className = m.type
+            }
+            markTurn(node, m.checkpoint, !!m.faded)
           }
           steps.clear()
           batch = null
@@ -1891,6 +2056,7 @@
           log.replaceChildren()
           q('#start').hidden = false
           q('#title').textContent = '聊天'
+          clearPictures()
           box.replaceChildren()
           savedRange = null
           files.clear()
@@ -1914,7 +2080,11 @@
             files.clear()
             chips()
             status('')
-            make('article', text).className = 'user'
+            const message = make('article', text)
+            latestQuestion = message
+            message.className = 'user'
+            for (const pic of pictures) make('img', '', message).src = pic.url
+            clearPictures()
             started = Date.now()
             elapsed = make('div')
             elapsed.className = 'elapsed'
@@ -1984,9 +2154,10 @@
           api.postMessage({ type: 'stop' })
           return
         }
-        if (promptText().trim())
+        if (ready())
           api.postMessage({
             type: 'ask',
+            images: [...pictures].map(pic => pic.url),
             taskMode: activeGoal ? '' : taskMode,
             text:
               promptText(true) +

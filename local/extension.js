@@ -7,20 +7,30 @@ const { randomUUID } = require('node:crypto'),
   Client = require('./client')
 const drop = require('./drop')
 const { track } = require('./trace')
-const { remote, host } = require('./remote')
+const { Checkpoints, plan } = require('./checkpoints')
+const { remote, host, snapshot } = require('./remote')
 const { History, transcript } = require('./history')
 class Chat {
   constructor(ctx) {
     this.mode = 'ask'
     this.generation = 0
     this.commandRules = new Set()
+    this.checkpoints = new Checkpoints(ctx.workspaceState)
+    this.state = ctx.workspaceState
     this.history = new History(ctx.workspaceState)
+  }
+  rows(workspace) {
+    return this.checkpoints.conversations(workspace, this.history.list(workspace))
+  }
+  currentHistoryId() {
+    const s = this.session
+    return s?.redo && !s.points.length ? 'empty:' + s.redo.source : s?.threadId
   }
   showHome(all = false) {
     const workspace = v.workspace.workspaceFolders?.[0]?.uri.toString()
-    const rows = this.history.list(workspace)
+    const rows = this.rows(workspace)
     this.post(all ? 'historyList' : 'recents', {
-      current: this.session?.threadId,
+      current: this.currentHistoryId(),
       total: rows.length,
       rows: rows
         .slice(0, all ? rows.length : 3)
@@ -57,11 +67,20 @@ class Chat {
     this.modeWorkspace = info.workspace
     this.post('mode', mode)
   }
-  finishApproval(id, allowed = false, similar = false) {
+  directRestore(workspace) {
+    return this.state.get('directRestore.' + workspace, false) === true
+  }
+  async setDirectRestore(workspace, enabled) {
+    await this.state.update('directRestore.' + workspace, enabled)
+    this.post('directRestore', enabled)
+  }
+  finishApproval(id, allowed = false, similar = false, direct = false) {
     const pending = this.pendingApproval
     if (!pending || pending.data.id !== id) return
     this.pendingApproval = null
     this.post('approvalClosed', id)
+    if (pending.data.name === 'checkpoint')
+      return pending.resolve({ allowed, direct: allowed && direct })
     const remember = similar && pending.data.name === 'remote_run'
     pending.resolve(!allowed ? '拒绝' : remember ? '允许类似' : '允许一次')
   }
@@ -84,19 +103,20 @@ class Chat {
   }
   async selectHistory(id) {
     const info = await remote('info')
-    const rows = this.history.list(info.workspace)
+    const rows = this.rows(info.workspace)
     if (!rows.length)
       return v.window.showInformationMessage(
         '此 SSH 项目还没有历史对话。旧版临时会话不会出现在这里。',
       )
     const choice = rows.find(row => row.id === id)
-    if (!choice || this.busy || choice.id === this.session?.threadId) return
+    if (!choice || this.busy || choice.id === this.currentHistoryId()) return
     const current = await remote('info')
     if (this.busy || current.workspace !== info.workspace) return
     this.close()
     const s = (this.session = {
       dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cbr-')),
-      resumeId: choice.id,
+      resumeId: choice.redo ? undefined : choice.id,
+      redo: choice.redo,
       workspace: info.workspace,
       options: choice.options,
     })
@@ -107,9 +127,9 @@ class Chat {
       await this.init(s)
       if (this.session !== s) return
       const messages = transcript(s.client.turns)
-      if (!messages.length)
+      if (!messages.length && !s.redo)
         throw Error('该线程未返回历史消息，请检查本机 Codex 会话是否仍存在')
-      this.post('replay', messages)
+      await this.checkpoints.replay(this, s)
     } catch (e) {
       if (this.session === s) {
         this.close()
@@ -129,12 +149,25 @@ class Chat {
     w.options = { enableScripts: true, localResourceRoots: [] }
     w.onDidReceiveMessage(async (m) => {
       if (this.view !== view) return
-      if (m.type === 'approvalDecision') {
-        this.finishApproval(m.id, m.allow === true, m.similar === true)
+      if (m.type === 'approvalDecision')
+        return this.finishApproval(m.id, m.allow === true, m.similar === true, m.direct === true)
+      if (this.switching && m.type !== 'ready') {
+        if (m.type === 'stop' && this.pendingApproval?.data.name === 'checkpoint')
+          this.finishApproval(this.pendingApproval.data.id)
+        return
+      }
+      if (m.type === 'restore' || m.type === 'redo')
+        return this.restore(m.id, m.type === 'redo')
+      if (m.type === 'setDirectRestore' && !this.busy) {
+        try {
+          const { workspace } = await remote('info')
+          await this.setDirectRestore(workspace, m.enabled === true)
+        } catch (e) { this.post('error', e.message) }
         return
       }
       if (m.type === 'ready') {
         if (this.pendingApproval) this.post('approvalRequest', this.pendingApproval.data)
+        this.post('directRestore', this.directRestore(v.workspace.workspaceFolders?.[0]?.uri.toString()))
         this.loaded = true
         this.showHost()
         this.showHome()
@@ -216,10 +249,10 @@ class Chat {
       if (
         m.type === 'ask' &&
         typeof m.text === 'string' &&
-        m.text.trim() &&
+        (m.text.trim() || m.images?.length) &&
         !this.busy
       )
-        this.ask(m.text, m.taskMode)
+        this.ask(m.text, m.taskMode, m.images)
     })
     view.onDidDispose(() => {
       this.view = null
@@ -377,19 +410,132 @@ class Chat {
           () => {},
         )
 
-      s.client?.close()
-      fs.rm(s.dir, { recursive: true, force: true, maxRetries: 3 }, () => {})
+      this.disposeSession(s)
     }
     this.busy = false
     this.post('fastMode', false)
     this.post('model', '默认模型')
     this.post('idle', '会话已结束')
   }
-  async init(s) {
+  async restore(id, redo) {
+    const s = this.session
+    if (this.busy || !s?.ready || this.switching) return
+    if (s.goalActive) return this.post('error', '请先暂停自动目标')
+    if (redo && !s.redo) return
+    this.busy = this.switching = true
+    this.post('loading', '正在核对检查点…')
+    let next
+    const guard = () => {
+      if (this.session !== s || s.turn || s.client.dead) throw Error('会话已变化')
+      if (v.workspace.textDocuments.some(doc => doc.isDirty && v.workspace.getWorkspaceFolder(doc.uri)))
+        throw Error('请先保存工作区中未保存的文件')
+    }
+    try {
+      guard()
+      const { index, steps, end } = plan(s.points, id, redo && s.redo)
+      const turns = await this.checkpoints.read(s)
+      if (turns.length !== s.points.length || turns.some((t,i) => t.id !== s.points[i].id))
+        throw Error('对话记录已变化，请重新打开历史对话')
+      const partial = redo && end < s.redo.ids.length
+      const original = redo ? await this.checkpoints.original(s) : turns
+      const preview = await snapshot(s.workspace, 'preview', steps)
+      const label = redo ? '恢复到第 ' + end + ' 轮结束时' : '回退到此消息之前'
+      const detail = [
+        '切换对话上下文并恢复 ' + preview.count + ' 个文件。聊天列表只显示最近使用的版本。',
+        ...preview.files,
+        preview.count > preview.files.length ? '…' : '',
+        '本轮期间手动保存的修改也可能被撤回。仅恢复快照内的文件，进程和外部操作不变。'
+      ].filter(Boolean).join('\n')
+      guard()
+      if (!this.directRestore(s.workspace)) {
+        if (!this.view || this.pendingApproval) throw Error('无法显示检查点确认卡片')
+        const u = v.workspace.workspaceFolders[0].uri
+        const data = {
+          id: randomUUID(), name: 'checkpoint', redo,
+          question: '是否' + label + '？', detail, location: host(u) + ' · ' + u.path,
+        }
+        const decision = await new Promise(resolve => {
+          this.pendingApproval = { data, resolve }
+          this.post('approvalRequest', data)
+        })
+        if (!decision.allowed) return
+        guard()
+        if (decision.direct) await this.setDirectRestore(s.workspace, true)
+      }
+      this.post('loading', redo ? '正在恢复原分支…' : '正在回退…')
+      guard()
+      next = {
+        dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cbr-')),
+        workspace: s.workspace,
+        options: redo ? s.redo.options : s.options,
+        resumeId: redo ? s.redo.source : index ? s.threadId : undefined,
+        forkThrough: partial ? original[end - 1].id : !redo && index ? turns[index - 1].id : undefined,
+      }
+      await this.init(next, s)
+      guard()
+      const expected = original.slice(0, redo ? end : index).map(t => t.id)
+      if (next.client.turns.length !== expected.length ||
+          next.client.turns.some((t,i) => t.id !== expected[i]) ||
+          ((!redo || partial) && next.threadId === next.resumeId) || next.goalActive)
+        throw Error('目标对话与检查点不一致，已取消恢复')
+      if (partial) {
+        const offset = end - index
+        next.points = s.points.slice(0,index).concat(s.redo.steps.slice(0,offset)
+          .map(([before,after],i) => ({id:original[index+i].id, before, after})))
+        next.redo = { ...s.redo, index:end, steps:s.redo.steps.slice(offset) }
+        next.original = original
+      } else if (!redo) {
+        next.points = s.points.slice(0,index)
+        const forward = steps.slice().reverse().map(([a,b]) => [b,a])
+        // Rewinding again on the same path keeps all later turns reachable.
+        if (s.redo && s.points.length === s.redo.index) {
+          next.original = await this.checkpoints.original(s)
+          next.redo = { ...s.redo, index, steps:forward.concat(s.redo.steps) }
+        } else {
+          next.original = turns
+          next.redo = {
+            source:s.threadId, options:s.options, index, ids:turns.map(t=>t.id), steps:forward,
+          }
+        }
+      }
+      if (!redo || partial) await this.checkpoints.save(next)
+      guard()
+      if (next.client.dead) throw Error('目标会话已关闭')
+      await snapshot(s.workspace, 'apply', steps)
+      if (this.session !== s) return
+      this.session = next
+      next = null
+      this.disposeSession(s)
+      this.mode = 'ask'
+      this.commandRules.clear()
+      this.post('mode', 'ask')
+      this.post('taskMode', '')
+      const current = this.session
+      this.post('model', current.options ? [current.options.model,current.options.effort].filter(Boolean).join(' · ') : current.client.label)
+      this.post('fastMode', ['priority','fast'].includes(current.options?.serviceTier ?? current.client.selection.serviceTier))
+      await this.checkpoints.replay(this, current, true)
+      if (!current.client.turns.length || (!s.points.length && redo))
+        await this.checkpoints.setEmpty(current)
+      if (current.client.turns.length)
+        await this.history.remember(current.workspace, current.threadId, transcript(current.client.turns)[0]?.text || '检查点', current.options)
+      this.showHome()
+    } catch (e) {
+      this.post('error', '检查点：' + e.message)
+    } finally {
+      if (next) this.disposeSession(next)
+      this.switching = this.busy = false
+      this.post('idle', '')
+    }
+  }
+  disposeSession(s) {
+    s.client?.close()
+    fs.rm(s.dir, { recursive:true, force:true, maxRetries:3 }, () => {})
+  }
+  async init(s, staging) {
     const info = await remote('info')
     const uri = v.workspace.workspaceFolders[0].uri
     if (
-      this.session !== s ||
+      this.session !== (staging || s) ||
       uri.scheme !== 'vscode-remote' ||
       info.rootPath !== uri.path ||
       (s.workspace && s.workspace !== info.workspace)
@@ -457,8 +603,11 @@ class Chat {
           this.finishApproval(this.pendingApproval?.data.id)
           s.turn = null
           if (p.turn.error) this.post('error', p.turn.error.message)
-          this.busy = false
-          this.post('idle', '等待输入')
+          this.checkpoints.finish(this, s, p.turn.id).finally(() => {
+            if (this.session !== s || s.turn) return
+            this.busy = false
+            this.post('idle', '等待输入')
+          })
         }
       },
       invoke,
@@ -485,10 +634,12 @@ class Chat {
       }
       return answers
     }
-    s.threadId = await c.start(s.resumeId)
+    s.threadId = await c.start(s.resumeId, s.forkThrough)
+    this.checkpoints.load(s)
     if (s.resumeId) {
       const result = await c.request('thread/goal/get', { threadId: s.threadId })
-      this.syncGoal(s, result.goal)
+      if (staging) s.goalActive = result.goal?.status === 'active'
+      else this.syncGoal(s, result.goal)
     }
     s.ready = true
     if (this.session === s)
@@ -550,7 +701,12 @@ class Chat {
     if (active || s.goalActive) this.post('taskMode', active ? 'goal' : '')
     s.goalActive = active
   }
-  async ask(text, taskMode) {
+  async ask(text, taskMode, images = []) {
+    if (!Array.isArray(images) || images.length > 6 ||
+        images.some(url => typeof url !== 'string' || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) ||
+        images.reduce((sum, url) => sum + url.length, 0) > 16 * 1024 ** 2 + 256)
+      return this.post('error', '图片格式或大小不符合要求')
+    if (!text.trim() && images.length) text = images.length > 1 ? '请分析这些图片' : '请分析这张图片'
     if (
       !v.workspace.isTrusted ||
       v.env.remoteName !== 'ssh-remote' ||
@@ -559,7 +715,7 @@ class Chat {
       this.post('error', '请先使用 Remote SSH 打开一个受信任的单目录项目')
       return
     }
-    if (text.trim() === '/doctor') return this.doctor()
+    if (!images.length && text.trim() === '/doctor') return this.doctor()
     this.busy = true
     this.post('user', text)
     let s = this.session
@@ -581,6 +737,16 @@ class Chat {
         this.session !== s
       )
         throw Error('项目已变更')
+      if (v.workspace.getConfiguration('remoteBridge').get('checkpoints', true)) {
+        this.post('loading', '正在创建检查点…')
+        try {
+          s.before = await snapshot(s.workspace)
+        } catch (e) {
+          if (this.session === s) this.post('error', '本轮无检查点：' + e.message)
+        }
+        if (this.session !== s) return
+        this.post('loading', '正在处理…')
+      }
       if (taskMode === 'goal' && !s.goalActive) {
         const result = await s.client.request('thread/goal/set', {
           threadId: s.threadId, origin: 'user', status: 'active', objective: text.trim(),
@@ -609,8 +775,11 @@ class Chat {
                 : '') + text,
             text_elements: [],
           },
+          ...images.map(url => ({ type: 'image', url })),
         ],
       })
+      await this.checkpoints.promoteEmpty(s)
+        .catch(e => this.post('error', '分支索引保存失败：' + e.message))
       await this.history
         .remember(s.workspace, s.threadId, text, s.options)
         .catch((e) => this.post('error', '历史索引保存失败：' + e.message))
@@ -638,6 +807,7 @@ exports.activate = (ctx) => {
       chat.close()
       chat.post('reset', '')
       chat.showHost()
+      chat.post('directRestore', chat.directRestore(v.workspace.workspaceFolders?.[0]?.uri.toString()))
     }),
     { dispose: () => chat.close() },
   )

@@ -13,7 +13,7 @@ const specs = [
   ['search', 'Search literal text in remote project files', ['query']],
   [
     'run',
-    'Run a shell command from remote project root under the selected approval mode. Limit 120s.',
+    'Run a single-line or multiline Bash command (up to 48 KiB, heredocs supported) from remote project root under the selected approval mode. Limit 120s.',
     ['command'],
   ],
 ]
@@ -182,16 +182,16 @@ class Client {
       this.send({ method, id, params })
     })
   }
-  async start(resumeId) {
+  async start(resumeId, lastTurnId) {
     await this.request('initialize', {
-      clientInfo: { name: 'codex_remote_bridge', version: '0.4.23' },
+      clientInfo: { name: 'codex_remote_bridge', version: '0.6.4' },
       capabilities: { experimentalApi: true },
     })
     this.send({ method: 'initialized', params: {} })
-    const r = await this.request(resumeId ? 'thread/resume' : 'thread/start', {
+    const r = await this.request(lastTurnId ? 'thread/fork' : resumeId ? 'thread/resume' : 'thread/start', {
       cwd: this.cwd,
       ...(resumeId
-        ? { threadId: resumeId, excludeTurns: false }
+        ? { threadId: resumeId, lastTurnId, excludeTurns: false }
         : { dynamicTools: tools, ephemeral: false, environments: [] }),
       sandbox: 'read-only',
       approvalPolicy: 'on-request',

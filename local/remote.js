@@ -262,19 +262,19 @@ async function perform({
     progress('running')
   }
   if (name === 'remote_run') {
-    if (
-      !a.command ||
-      a.command.includes('\n') ||
-      typeof a.command !== 'string' ||
-      a.command.length > 4000 ||
-      /[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]/.test(a.command)
-    )
-      throw Error('命令无效或过长')
-    if (mode !== 'full' && !(mode === 'auto' && inspectCommands.has(a.command)))
-      await confirm('执行远程命令？此命令具有 SSH 用户的完整权限', a.command)
+    if (typeof a.command !== 'string' || !a.command.trim())
+      throw Error('命令不能为空')
+    const command = a.command.replace(/\r\n/g, '\n')
+    // CB_CMD is passed as base64 in a single environment variable.
+    if (Buffer.byteLength(command) > 48 * 1024)
+      throw Error('命令超过 48 KiB，请拆分执行')
+    if (/[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]/.test(command))
+      throw Error('命令包含不支持的控制字符')
+    if (mode !== 'full' && !(mode === 'auto' && inspectCommands.has(command)))
+      await confirm('执行远程命令？此命令具有 SSH 用户的完整权限', command)
     if (cancelled || root().toString() !== workspace)
       throw Error('执行已取消或项目已切换')
-    return run(base, a.command, id, progress)
+    return run(base, command, id, progress)
   }
   if (name === 'remote_search') {
     if (typeof a.query !== 'string' || !a.query.trim())
@@ -406,5 +406,26 @@ exports.remote = async (key, req) => {
     return await perform(req)
   } finally {
     jobs.delete(req.id)
+  }
+}
+
+// Only the extension can invoke this fixed helper. No model-provided commands.
+exports.snapshot = async (workspace, op = 'capture', steps = []) => {
+  const base = root()
+  if (base.toString() !== workspace) throw Error('远程工作区已切换')
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, 'snapshot.py'), 'utf8')
+  const payload = JSON.stringify([op, steps])
+  if (!/^[a-z0-9",\[\]]+$/.test(payload) || payload.length > 50000)
+    throw Error('检查点数据无效或跨度过大，请分段恢复')
+  const id = randomUUID()
+  try {
+    const cmd = "/usr/bin/python3 -I -S - '" + payload + "' <<'CB_SNAPSHOT'\n" + source + "\nCB_SNAPSHOT"
+    const { code, output } = await run(base, cmd, id, () => {})
+    if (code) throw Error(output.slice(-300) || '远端快照程序失败')
+    const data = JSON.parse(output.trim().split('\n').pop())
+    if (data.error) throw Error(data.error)
+    return data.result
+  } finally {
+    jobs.delete(id)
   }
 }

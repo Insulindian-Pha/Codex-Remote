@@ -20,7 +20,7 @@ for folder in map(Path,['local']):
 <Assets><Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
 <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/></Assets></PackageManifest>""")
         for f in folder.iterdir():
-            if f.suffix in ['.json','.js','.svg','.html']:
+            if f.suffix in ['.json','.js','.svg','.html','.py']:
                 z.write(f,'extension/'+f.name)
         z.write('README.md','extension/README.md')
     print(dest)

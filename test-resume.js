@@ -36,6 +36,18 @@ const client = () =>
     assert.equal(await c.start(threadId), threadId)
     const { History, transcript } = require('./local/history')
     assert.equal(transcript(c.turns)[0].text, 'offline history check')
+    const second = await c.request('turn/start', {
+      threadId, input: [{type:'text', text:'excluded', text_elements:[]}]
+    })
+    await new Promise(r => setTimeout(r, 400))
+    await c.request('turn/interrupt', { threadId, turnId:second.turn.id }).catch(()=>{})
+    await new Promise(r => setTimeout(r, 300))
+    c.close()
+    await once(c.p, 'close')
+    c = client()
+    assert.notEqual(await c.start(threadId, turn.id), threadId)
+    assert.deepEqual(c.turns.map(t => t.id), [turn.id])
+    assert.equal(transcript(c.turns)[0].text, 'offline history check')
     const store = new Map()
     const state = {
       get: (key, value) => store.get(key) || value,

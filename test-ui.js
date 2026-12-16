@@ -72,6 +72,7 @@ const q = (s) => {
 q('#picker').hidden = true
 q('#recentPanel').hidden = true
 vm.runInNewContext(html.match(/<script[^>]*>([\s\S]+)<\/script>/)[1], {
+  FileReader: class { readAsDataURL(file) { this.result = file.url; this.onload() } },
   document: {
     createTextNode: textNode, createRange: () => new Range(),
     addEventListener: (k, f) => (events[k] = f),
@@ -105,6 +106,15 @@ assert.equal(q('#approval').hidden, false)
 assert.equal(q('#approvalCommand').textContent, 'pwd')
 q('#approvalDetails').onclick()
 assert.equal(q('#approvalInfo').hidden, false)
+assert.match(q('#ruleLabel').title, /仅限本次对话/)
+q('#approval').onkeydown({key:'Escape', preventDefault() {}})
+assert.equal(q('#approvalInfo').hidden, true)
+assert.equal(q('#approval').hidden, false)
+q('#approvalDetails').onclick()
+q('#menuOnce').onclick()
+assert.equal(messages.pop().similar, false)
+receive('approvalRequest', {id:'similar', name:'remote_run', detail:'pwd', location:'demo'})
+q('#approvalDetails').onclick()
 q('#allowSimilar').onclick()
 assert.equal(messages.pop().similar, true)
 receive('approvalRequest', {id:'reject', name:'remote_run', detail:'pwd', location:'demo'})
@@ -115,7 +125,24 @@ receive('approvalRequest', {id:'two', name:'remote_write', detail:'src/a.js', lo
 assert.equal(q('#approvalDetails').hidden, true)
 receive('approvalClosed', 'two')
 assert.equal(q('#approval').hidden, true)
+receive('approvalRequest', {id:'back', name:'checkpoint', question:'是否回退？', detail:'修改 a.py'})
+assert.equal(q('#allowLabel').textContent,'确认回退')
+assert.equal(q('#directOption').hidden,false)
+q('#rememberDirect').checked = true
+q('#approval').onkeydown({key:'Escape',preventDefault(){}})
+assert.equal(messages.pop().direct,false)
+receive('approvalRequest', {id:'forward', name:'checkpoint', redo:true})
+assert.equal(q('#allowLabel').textContent,'恢复到此轮')
+assert.equal(q('#rememberDirect').checked,false)
+q('#rememberDirect').checked = true
+q('#allowOnce').onclick()
+assert.equal(messages.pop().direct,true)
+receive('directRestore',true)
+q('#directRestore').onclick()
+assert.equal(messages.pop().enabled,false)
 receive('approvalRequest', {id:'three', name:'remote_run', detail:'pwd', location:'demo'})
+assert.equal(q('#directOption').hidden,true)
+assert.equal(q('#allowLabel').textContent,'允许一次')
 q('#allowOnce').onclick()
 assert.equal(messages.pop().allow, true)
 receive('host', 'host · /home/fd/Documents/test')
@@ -139,7 +166,35 @@ assert.ok(
 receive('idle', '')
 receive('reset', '')
 assert.equal(q('#history').children.length, 0)
-console.log('UI message checks passed')
+receive('user', 'question')
+receive('checkpoint', 'turn-1')
+const restore = q('#history').children.find(c => c.className === 'user').children.at(-1)
+assert.equal(restore.title, 'Restore Checkpoint')
+receive('idle', '')
+restore.onclick()
+assert.equal(messages.pop().id, 'turn-1')
+receive('replay', [{type:'user', text:'old', checkpoint:'turn-0'}])
+q('#history').children.at(-1).children.at(-1).onclick()
+assert.equal(messages.pop().id, 'turn-0')
+const timeline = ['turn-0','turn-1'].flatMap(turn => [
+  {type:'user', text:turn, turn, checkpoint:turn, faded:true},
+  {type:'end', text:'**bold**', turn, checkpoint:turn, faded:true},
+])
+receive('replay',timeline)
+const faded = q('#history').children.slice()
+assert.equal(faded[1].className,'markdown')
+faded[1].turnAction.onclick()
+assert.equal(messages.pop().id,'turn-0')
+receive('timeline',timeline.map(m=>({...m, faded:m.turn==='turn-1'})))
+assert.equal(q('#history').children[0],faded[0])
+faded[0].turnAction.onclick()
+assert.equal(messages.pop().type,'restore')
+faded[2].turnAction.onclick()
+const redoMessage = messages.pop()
+assert.equal(redoMessage.type,'redo')
+assert.equal(redoMessage.id,'turn-1')
+receive('reset','')
+console.log('UI message and checkpoint checks passed')
 q('#recent').onclick()
 assert.equal(messages.pop().type, 'recent')
 assert.equal(q('#recentPanel').hidden, false)
@@ -469,4 +524,30 @@ console.log('Recent chat shortcuts and approval menu passed')
   console.log(
     'Add panel, @ completion, folder navigation, stale results and chips passed',
   )
+
+
+  {
+    receive('reset')
+    receive('idle')
+    const paste = files => {
+      let handled = false
+      q('#prompt').onpaste({ clipboardData: { files }, preventDefault() { handled = true } })
+      return handled
+    }
+    assert.equal(paste([]), false)
+    const file = { type: 'image/png', size: 3, url: 'data:image/png;base64,YWJj' }
+    paste([{ ...file, size: 13 * 1024 ** 2 }])
+    assert.match(q('#pictureError').textContent, /12 MB/)
+    assert.equal(paste([file]), true)
+    assert.equal(q('#pictures').children.length, 1)
+    assert.equal(q('#action').disabled, false)
+    q('#action').onclick()
+    const sent = messages.pop()
+    assert.equal(sent.text, '')
+    assert.equal(sent.images[0], file.url)
+    receive('user', '请分析这张图片')
+    assert.equal(q('#pictures').children.length, 0)
+    receive('idle')
+    console.log('Clipboard image checks passed')
+  }
 })()
