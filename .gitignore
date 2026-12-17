@@ -1,5 +1,5 @@
 /legacy/
 /dist/*
-!/dist/codex-remote-bridge-0.6.4.vsix
+!/dist/codex-remote-bridge-0.9.3.vsix
 node_modules/
 .env

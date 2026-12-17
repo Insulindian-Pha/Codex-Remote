@@ -230,7 +230,21 @@ const call = (name, args, mode) =>
   console.log('Single extension checks passed')
   vscode.workspace.isTrusted = true
   const { snapshot } = require('./local/remote')
-  const { plan } = require('./local/checkpoints')
+  const { plan, Checkpoints } = require('./local/checkpoints')
+  {
+    const paths = ['xa1','xb1','xa2','xc1','x'].map(ids=>({points:[...ids].map(id=>({id}))}))
+    const cp = new Checkpoints()
+    cp.version = (_,id)=>paths[id]
+    const choices = current=>cp.alternatives(paths[current],paths.map((_,i)=>({
+      id:String(i),created:i,time:i,current:i===current,
+    })).reverse())
+    assert.deepEqual(choices(1).get('b'),{index:1,total:3,prev:'2',next:'3'})
+    assert.equal(choices(2).get('a').next,'1')
+    assert.equal(choices(2).get('2').prev,'0')
+    assert.equal(choices(0).get('1').total,2)
+    assert.equal(choices(4).size,0)
+    console.log('Nested alternatives and recent branch selection passed')
+  }
   const snap = (...args) => snapshot(base, ...args)
   const file = base + '/test.py'
   fs.writeFileSync(file, 'original')
@@ -265,7 +279,8 @@ const call = (name, args, mode) =>
     process.env.OPENAI_BASE_URL = 'http://127.0.0.1:1/v1'
     process.env.OPENAI_API_KEY = 'offline-test'
     const data = new Map(), events = []
-    let chat
+    let chat, provider
+    vscode.workspace.registerTextDocumentContentProvider = (_,p)=>{provider=p}
     vscode.TreeItem = vscode.ThemeIcon = class {}
     vscode.window.createTreeView = () => {}
     vscode.window.registerWebviewViewProvider = (_, c) => { chat = c }
@@ -287,7 +302,7 @@ const call = (name, args, mode) =>
       if (type === 'approvalRequest') {
         assert.equal(text.name,'checkpoint')
         cards++
-        send({type:'approvalDecision', id:text.id, ...decision})
+        if (!decision.defer) send({type:'approvalDecision', id:text.id, ...decision})
       }
     }
     const wait = async fn => {
@@ -307,6 +322,131 @@ const call = (name, args, mode) =>
       assert.ok(s.points.at(-1).after)
     }
     try {
+      // Use an independent conversation, a real App Server and real temporary files.
+      const treeFlow = async () => {
+        chat.close()
+        const action = (action,args={})=>send({type:'versionAction',action,...args})
+        const last = type=>{
+          const msg = events.at(-1)
+          assert.equal(msg.type,type,JSON.stringify(events.slice(-2)).slice(-1000))
+          return msg.text
+        }
+        const content = 'a=1\nx=2\ny=3\nb=1\n'
+        const variant = 'a=2\nx=2\ny=3\nb=2\n'
+        const mixed = 'a=2\nx=2\ny=3\nb=1\n'
+        await ask(content)
+        await action('list')
+        const first = last('treeData')
+        assert.equal(first.items.length,1)
+        const id = first.items[0].id
+        await action('history',{id,token:1})
+        const overview = last('treeHistory')
+        assert.equal(overview.rows[0].turn,first.history[0].turn)
+        assert.ok(overview.rows[0].title)
+        assert.ok(first.history[0].time)
+        const origin = chat.session.threadId
+        const pickName = name=>vscode.window.showInputBox=async ()=>name
+        pickName('基线')
+        await action('rename',{id})
+        assert.equal(last('treeData').items[0].name,'#1 基线')
+        pickName('记录测试指标')
+        await action('note',{id})
+        await action('star',{id})
+        vscode.window.showQuickPick = async ()=>'已通过'
+        await action('result',{id})
+        pickName('第一轮')
+        await action('save',{id:first.history[0].to})
+        const basePin = last('treeData').items.find(x=>x.source)
+        assert.equal(basePin.count,1)
+        await ask(variant)
+        await action('list')
+        const updated = last('treeData')
+        assert.equal(updated.items[0].name,'#1 基线')
+        assert.equal(updated.items[0].note,'记录测试指标')
+        assert.equal(updated.items[0].result,'已通过')
+        assert.equal(updated.items[0].star,true)
+        assert.equal(updated.history.length,2)
+        await action('compare',{left:id,right:basePin.id})
+        const c = last('treeComparison')
+        assert.equal(c.rows.length,1)
+        assert.equal(c.rows[0].path,'test.py')
+        assert.ok(!c.rows[0].blobs)
+        assert.equal(fs.readFileSync(file,'utf8'),variant)
+        const request = c.request
+        let diffContent
+        vscode.commands.executeCommand = async (cmd,a,b) => {
+          assert.equal(cmd,'vscode.diff')
+          diffContent = [a,b].map(uri=>provider.provideTextDocumentContent(uri))
+        }
+        await action('diff',{request,index:0})
+        assert.deepEqual(diffContent,[variant,content])
+        await action('excerpt',{request})
+        assert.match(last('treeExcerpt').text,/test.py/)
+        await action('blocks',{request,index:0})
+        assert.equal(last('treeBlocks').blocks.length,2)
+        decision={allow:false}
+        await action('apply',{request,selection:[[0,[1]]]})
+        assert.equal(fs.readFileSync(file,'utf8'),variant)
+        decision={allow:true}
+        await action('apply',{request,selection:[[0,[1]]]})
+        assert.equal(fs.readFileSync(file,'utf8'),mixed)
+        assert.equal(chat.session.threadId,origin)
+        await action('list')
+        const merged = last('treeData').history.at(-1)
+        assert.match(merged.title,/合入/)
+        await action('compare',{left:merged.from,right:id})
+        assert.match(last('treeError'),/局部操作/)
+        await action('compare',{left:merged.from,right:merged.to})
+        assert.equal(last('treeComparison').rows.length,1)
+        await action('compare',{left:id,right:basePin.id})
+        assert.equal(last('treeComparison').rows[0].added,1)
+        await send({type:'undoRestore',id:chat.lastRestore.id})
+        assert.equal(fs.readFileSync(file,'utf8'),variant)
+        fs.writeFileSync(file,mixed)
+        await action('compare',{left:'disk',right:id})
+        const manual = last('treeComparison')
+        assert.equal(manual.rows[0].added,1)
+        assert.equal(fs.readFileSync(file,'utf8'),mixed)
+        pickName('手动调整')
+        await action('save',{id:'disk'})
+        const pin = last('treeData').items.find(x=>x.live)
+        assert.equal(pin.count,2)
+        fs.writeFileSync(file,variant)
+        await ask('third version')
+        chat.close()
+        await chat.selectHistory(origin)
+        await action('list')
+        assert.equal(last('treeData').items.length,3)
+        await action('fork',{id:pin.id})
+        assert.notEqual(chat.session.threadId,origin,JSON.stringify(events.slice(-3)))
+        assert.equal(chat.session.points.length,2)
+        assert.equal(fs.readFileSync(file,'utf8'),mixed)
+        const forked = chat.session.threadId
+        await action('list')
+        const shared = last('treeData').items.find(x=>x.id===id).base
+        assert.match(shared.name,/第 2 轮后/)
+        await action('compare',{left:shared.id,right:id})
+        assert.equal(last('treeComparison').rows[0].removed,4)
+        await action('compare',{left:'b:'+forked,right:pin.id})
+        assert.equal(last('treeComparison').rows.length,0)
+        await action('compare',{left:id,right:'b:'+forked})
+        assert.equal(last('treeComparison').rows.length,1)
+        await send({type:'undoRestore',id:chat.lastRestore.id})
+        assert.equal(chat.session.threadId,origin)
+        assert.equal(fs.readFileSync(file,'utf8'),'third version')
+        await action('fork',{id:basePin.id})
+        assert.equal(chat.session.points.length,1)
+        assert.equal(fs.readFileSync(file,'utf8'),content)
+        await action('fork',{id:pin.id})
+        assert.equal(chat.session.points.length,2)
+        assert.equal(fs.readFileSync(file,'utf8'),mixed)
+        vscode.window.showWarningMessage = async ()=>'移除节点'
+        await action('remove',{id:pin.id})
+        assert.ok(!last('treeData').items.some(x=>x.id===pin.id))
+        assert.equal(fs.readFileSync(file,'utf8'),mixed)
+        console.log('Version tree: saved disk, turn pins, notes, results, comparison, selective merge, undo and cross-branch fork passed')
+      }
+      if (process.argv.includes('--tree-only')) return await treeFlow()
       await ask('first')
       await ask('second')
       const source = chat.session.threadId
@@ -333,6 +473,9 @@ const call = (name, args, mode) =>
         if (meta.id === chat.session.threadId) assert.equal(meta.dynamic_tools?.length,5)
       }
       const branchId = chat.session.threadId
+      const choice = events.filter(e=>e.type==='versions').at(-1).text.turns[1].alternatives
+      assert.equal(choice.total,2)
+      assert.equal(choice.prev,source)
       const checkRows = expected => {
         for (const all of [true,false]) {
           chat.showHome(all)
@@ -349,11 +492,11 @@ const call = (name, args, mode) =>
       fs.writeFileSync(file,'manual')
       await send({type:'redo'})
       assert.equal(fs.readFileSync(file,'utf8'),'manual')
-      assert.equal(cards,2)
+      assert.equal(cards,3)
       fs.writeFileSync(file,'branch')
       await restore(null,true)
       assert.equal(chat.session.threadId,source)
-      assert.equal(cards,2)
+      assert.equal(cards,3)
       await send({type:'setDirectRestore', enabled:false})
       decision = {allow:true, direct:false}
       assert.equal(fs.readFileSync(file,'utf8'),'second')
@@ -382,15 +525,265 @@ const call = (name, args, mode) =>
       await restore(second,true)
       assert.ok(!chat.checkpoints.empty(base))
       checkRows(source)
+      assert.equal(cards,7)
+      // Switch between saved siblings and regenerate without losing either.
+      await send({type:'branch',id:branchId})
+      assert.equal(chat.session.threadId,branchId)
+      assert.equal(fs.readFileSync(file,'utf8'),'branch')
+      await send({type:'branch',id:source})
+      assert.equal(fs.readFileSync(file,'utf8'),'second')
+      await send({type:'reviewTurn',id:second})
+      const row = chat.review.rows[0]
+      assert.equal(row.path,'test.py')
+      assert.equal(row.added,1)
+      assert.equal(row.removed,1)
+      let diff
+      vscode.commands.executeCommand = async (cmd,left,right) => {
+        assert.equal(cmd,'vscode.diff')
+        diff = [left,right].map(uri=>provider.provideTextDocumentContent(uri))
+      }
+      await send({type:'diff',id:second,index:0})
+      assert.deepEqual(diff,['first','second'])
+      const extraFile = base + '/config.py'
+      const rerun = async (request,expected) => {
+        await send(request)
+        await wait(()=>chat.session?.turn)
+        assert.equal(fs.readFileSync(file,'utf8'),'first')
+        const s = chat.session
+        fs.writeFileSync(file,expected)
+        fs.writeFileSync(extraFile,'new config')
+        await s.client.request('turn/interrupt',{threadId:s.threadId,turnId:s.turn})
+        await wait(()=>!chat.busy)
+        const turns = await chat.checkpoints.read(s)
+        assert.equal(turns.length,2)
+        assert.equal(turns[1].items.find(i=>i.type==='userMessage').content[0].text,expected)
+        return s.points.at(-1).id
+      }
+      const edited = await rerun({type:'editSend',id:second,text:'updated'},'updated')
+      const retried = await rerun({type:'retry',id:edited},'updated')
+      assert.equal(chat.review.rows.length,2)
+      decision = {allow:true,selected:[0]}
+      await send({type:'undoFiles',id:retried})
+      assert.ok(!fs.existsSync(extraFile))
+      assert.equal(fs.readFileSync(file,'utf8'),'updated')
+      assert.equal(chat.session.points.length,2)
+      const editedBranch = chat.session.threadId
+      decision = {allow:true}
+      await send({type:'branch',id:source})
+      assert.equal(fs.readFileSync(file,'utf8'),'second')
+      await send({type:'branch',id:editedBranch})
+      assert.equal(fs.readFileSync(file,'utf8'),'updated')
+      assert.ok(!fs.existsSync(extraFile))
+      await send({type:'branch',id:source})
+      checkRows(source)
+      console.log('Native diff, edit, retry, selective undo and multi-branch switch passed')
+      // A selective rewind keeps the unchecked file and later Redo applies only
+      // the missing changes. Test with a real image in the original prompt.
+      const img = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+      await chat.ask('image question','',[img])
+      await wait(()=>chat.session?.turn)
+      const picture = chat.session
+      fs.writeFileSync(extraFile,'extra')
+      fs.writeFileSync(file,'third')
+      await picture.client.request('turn/interrupt',{threadId:picture.threadId,turnId:picture.turn})
+      await wait(()=>!chat.busy)
+      const recorded = await chat.checkpoints.read(picture)
+      const {inputFor} = require('./local/versions')
+      assert.deepEqual(inputFor(recorded.at(-1),'edited'),{text:'edited',images:[img]})
+      const third = picture.points.at(-1).id
+      decision = {allow:true,selected:[0]}
+      await send({type:'restore',id:third})
+      assert.equal(chat.session.points.length,2)
+      assert.ok(!fs.existsSync(extraFile))
+      assert.equal(fs.readFileSync(file,'utf8'),'third')
+      decision = {allow:true}
+      await send({type:'redo',id:third})
+      assert.equal(fs.readFileSync(extraFile,'utf8'),'extra')
+      assert.equal(fs.readFileSync(file,'utf8'),'third')
+      console.log('Image replay and selective rewind passed')
+      await send({type:'branch',id:branchId})
+      assert.equal(chat.session.threadId,branchId)
+      await send({type:'redo',id:second})
+      assert.equal(chat.session.points.length,2)
+      assert.equal(fs.readFileSync(file,'utf8'),'second')
+      await send({type:'redo',id:third})
+      assert.equal(chat.session.threadId,source)
+      assert.equal(fs.readFileSync(file,'utf8'),'third')
+      // Fork twice at the same completed answer, then fork a child again.
+      const children = []
+      for (const label of ['path B','path C']) {
+        await send({type:'forkAfter',id:second})
+        assert.equal(chat.session.points.length,2,JSON.stringify(events.slice(-3)))
+        assert.equal(chat.session.origin.source,source)
+        assert.equal(chat.session.redo,undefined)
+        assert.equal(fs.readFileSync(file,'utf8'),'second')
+        assert.ok(!events.filter(e=>e.type==='replay').at(-1).text.some(m=>m.faded))
+        checkRows(chat.session.threadId)
+        await ask(label)
+        children.push(chat.session.threadId)
+        await send({type:'branch',id:source})
+        assert.equal(fs.readFileSync(file,'utf8'),'third')
+      }
+      await send({type:'branch',id:children[0]})
+      assert.equal(fs.readFileSync(file,'utf8'),'path B')
+      const parent = chat.session.threadId
+      await send({type:'forkAfter',id:chat.session.points.at(-1).id})
+      assert.notEqual(chat.session.threadId,parent)
+      assert.equal(chat.session.origin.source,parent)
+      await ask('path B1')
+      checkRows(chat.session.threadId)
+      await send({type:'branch',id:source})
+      assert.equal(fs.readFileSync(file,'utf8'),'third')
+      console.log('Fork after answer, sibling and nested branches passed')
       const nested = {workspace:base,threadId:'nested',points:[],redo:{source:branchId}}
       await chat.checkpoints.save(nested)
       await chat.history.remember(base,'nested','分支 · first')
       checkRows('nested')
       await chat.history.remember(base,'independent','first')
       assert.equal(chat.rows(base).length,2)
-      assert.equal(cards,6)
-      assert.equal(fs.readFileSync(file,'utf8'),'second')
+      const group = () => chat.rows(base).find(row => row.members.some(m=>m.id===source))
+      const manage = async action => {
+        vscode.window.showQuickPick = async items => items.find(item =>
+          item.row ? item.row.rootId === group().rootId : item.action === action)
+        vscode.window.showInputBox = async () => 'Renamed fork family'
+        await send({type:'manageHistory'})
+        return events.at(-1).text.rows
+      }
+      await manage('rename')
+      assert.equal(group().title,'Renamed fork family')
+      assert.equal((await manage('pin'))[0].title,group().title)
+      assert.equal((await manage('archive')).length,1)
+      assert.ok(chat.checkpoints.branches(chat,chat.session).length > 1)
+      assert.equal((await manage('archive')).length,2)
+      assert.equal(group().archived,false)
+      assert.equal(chat.rows(base).find(r=>r.id==='independent').title,'first')
+      console.log('Rename, pin and archive across branches preserve independent conversations')
+      assert.equal(fs.readFileSync(file,'utf8'),'third')
+      await chat.ask('three files')
+      await wait(()=>chat.session?.turn)
+      const active = chat.session
+      fs.writeFileSync(extraFile,'keep this')
+      fs.writeFileSync(file,'undo this')
+      fs.writeFileSync(base + '/z.py','another edit')
+      await active.client.request('turn/interrupt',{threadId:active.threadId,turnId:active.turn})
+      await wait(()=>!chat.busy)
+      const last = active.points.at(-1).id
+      assert.equal(chat.review.rows.length,3)
+      await send({type:'keepFile',id:last,path:'config.py'})
+      assert.equal(chat.review.rows.length,2)
+      fs.writeFileSync(file,'manual')
+      await send({type:'undoFile',id:last,path:'test.py'})
+      assert.equal(fs.readFileSync(file,'utf8'),'manual')
+      assert.equal(chat.review.rows.length,2)
+      decision = {allow:true,resolutions:['target']}
+      await send({type:'undoFile',id:last,path:'test.py'})
+      assert.equal(fs.readFileSync(file,'utf8'),'third')
+      await send({type:'undoRestore',id:chat.lastRestore.id})
+      assert.equal(fs.readFileSync(file,'utf8'),'manual')
+      decision = {defer:true}
+      let mergeOutput
+      vscode.commands.executeCommand = async (cmd,args)=>{
+        assert.equal(cmd,'_open.mergeEditor')
+        mergeOutput = args.output.path
+        assert.equal(fs.readFileSync(args.base.path,'utf8'),'undo this')
+      }
+      const merging = send({type:'undoFile',id:last,path:'test.py'})
+      await wait(()=>chat.pendingApproval?.rows[0]?.conflict)
+      const approval = chat.pendingApproval.data.id
+      await send({type:'openMerge',id:approval,index:0})
+      assert.ok(mergeOutput)
+      fs.writeFileSync(mergeOutput,'hand merged')
+      await send({type:'sealMerge',id:approval,index:0})
+      fs.writeFileSync(mergeOutput,'changed after seal')
+      await send({type:'approvalDecision',id:approval,allow:true,resolutions:['manual']})
+      assert.equal(chat.pendingApproval.data.id,approval)
+      assert.equal(fs.readFileSync(file,'utf8'),'manual')
+      fs.writeFileSync(mergeOutput,'hand merged')
+      await send({type:'sealMerge',id:approval,index:0})
+      await send({type:'approvalDecision',id:approval,allow:true,resolutions:['manual']})
+      await merging
+      assert.equal(fs.readFileSync(file,'utf8'),'hand merged')
+      await send({type:'undoRestore',id:chat.lastRestore.id})
+      assert.equal(fs.readFileSync(file,'utf8'),'manual')
+      decision = {allow:true}
+      fs.writeFileSync(file,'undo this')
+      await send({type:'undoFile',id:last,path:'test.py'})
+      assert.equal(fs.readFileSync(file,'utf8'),'third')
+      assert.equal(chat.review.rows[0].path,'z.py')
+      await send({type:'undoFiles',id:last})
+      assert.equal(fs.existsSync(base + '/z.py'),false)
+      assert.equal(fs.readFileSync(extraFile,'utf8'),'keep this')
+      assert.equal(chat.review,null)
+      assert.equal(chat.session,active)
+      console.log('Single-file keep/undo, conflict protection and filtered bulk undo passed')
+      await send({type:'restore',id:last})
+      assert.notEqual(chat.session,active)
+      assert.equal(fs.readFileSync(extraFile,'utf8'),'extra')
+      await send({type:'undoRestore',id:chat.lastRestore.id})
+      assert.equal(chat.session.threadId,active.threadId)
+      assert.equal(fs.readFileSync(extraFile,'utf8'),'keep this')
+      console.log('Manual merge and undo of forced restore, file and conversation passed')
+      const digits = base + '/数字.txt'
+      const four = '1\n2\n3\n4'
+      const five = four + '\n5'
+      fs.writeFileSync(digits,four)
+      await chat.ask('换行写一个数字5')
+      await wait(()=>chat.session?.turn)
+      const original = chat.session
+      fs.writeFileSync(digits,five)
+      await original.client.request('turn/interrupt',{threadId:original.threadId,turnId:original.turn})
+      await wait(()=>!chat.busy)
+      const fifth = original.points.at(-1).id
+      await send({type:'undoFile',id:fifth,path:'数字.txt'})
+      assert.equal(fs.readFileSync(digits,'utf8'),four)
+      await restore(fifth)
+      assert.equal(fs.readFileSync(digits,'utf8'),four)
+      await restore(fifth,true)
+      assert.equal(fs.readFileSync(digits,'utf8'),five)
+      assert.equal(chat.lastRestore.count,1)
+      chat.close()
+      await chat.selectHistory(original.threadId)
+      await restore(fifth)
+      assert.equal(fs.readFileSync(digits,'utf8'),four)
+      await restore(fifth,true)
+      assert.equal(fs.readFileSync(digits,'utf8'),five)
+      await send({type:'reviewTurn',id:fifth})
+      await send({type:'undoFile',id:fifth,path:'数字.txt'})
+      assert.equal(fs.readFileSync(digits,'utf8'),four)
+      const activeId = chat.session.threadId
+      await send({type:'restoreFiles',id:fifth})
+      assert.equal(fs.readFileSync(digits,'utf8'),five)
+      assert.equal(chat.session.threadId,activeId)
+      console.log('数字.txt: file undo, rewind, redo to 5 and reopen passed')
       console.log('Offline SSH simulation: fork, new turn, reopen, redo, first turn passed')
+      const oldFiles = await snap()
+      fs.writeFileSync(digits,'local recovery sample')
+      const updatedFiles = await snap()
+      const pending = await snap('preview',[[updatedFiles,oldFiles]])
+      await snap('begin',[pending.ticket,[[0,'auto']]])
+      assert.equal(fs.readFileSync(digits,'utf8'),five)
+      const requests = []
+      const originalRequest = chat.session.client.request.bind(chat.session.client)
+      chat.session.client.request = (method,...params) => {
+        requests.push(method)
+        return originalRequest(method,...params)
+      }
+      await chat.ask('blocked during recovery')
+      assert.equal(chat.session,null)
+      assert.ok(events.some(e=>e.type==='error' && e.text.includes('管理检查点')))
+      assert.ok(!requests.includes('turn/start'))
+      vscode.window.showWarningMessage = async (title,options,...choices)=>{
+        assert.match(options.detail,/数字.txt/)
+        assert.ok(choices.includes('撤回文件修改'))
+        return '撤回文件修改'
+      }
+      vscode.window.showInformationMessage = () => {}
+      vscode.window.showErrorMessage = message => assert.fail(message)
+      await commands['remoteBridge.manageCheckpoints']()
+      assert.equal(fs.readFileSync(digits,'utf8'),'local recovery sample')
+      assert.equal((await snap('status')).token,undefined)
+      console.log('Interrupted restore blocks new turns and can be recovered from the command palette')
+      await treeFlow()
     } finally {
       chat.close()
       fs.rmSync(home,{recursive:true,force:true})

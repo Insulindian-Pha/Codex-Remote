@@ -1,5 +1,6 @@
 'use strict'
 const { snapshot } = require('./remote')
+const { showChanges } = require('./versions')
 const { transcript } = require('./history')
 
 const key = s => 'checkpoint.v1.' + s.workspace + ':' + s.threadId
@@ -33,8 +34,8 @@ class Checkpoints {
       const path = new Set()
       while (!roots.has(row.id) && !path.has(row.id)) {
         path.add(row.id)
-        const source = row.redo?.source ||
-          state.get(key({workspace, threadId:row.id}))?.redo?.source
+        const saved = state.get(key({workspace, threadId:row.id}))
+        const source = row.redo?.source || saved?.origin?.source || saved?.redo?.source
         if (!byId.has(source)) break
         row = byId.get(source)
       }
@@ -46,9 +47,77 @@ class Checkpoints {
     for (const row of rows) {
       const first = root(row, this.state)
       if (!visible.has(first.id))
-        visible.set(first.id, { ...row, title:first.title })
+        visible.set(first.id, { ...row, rootId:first.id, title:first.title, members:[] })
+      visible.get(first.id).members.push(row)
     }
     return [...visible.values()]
+  }
+  version(workspace, threadId) {
+    return this.state.get(key({workspace,threadId}), {})
+  }
+  branches(chat, s) {
+    const rows = chat.rows(s.workspace)
+    const current = chat.currentHistoryId()
+    const group = rows.find(row=>row.members.some(m=>m.id === current))
+    const pins = group ? this.state.get('treePins.v1.' + s.workspace + ':' + group.rootId,[]) : []
+    const members = (group?.members || []).filter(m=>!m.id.startsWith('empty:') || m.id === current)
+    return members.map(m=>{
+      const data = m.redo ? m : this.version(s.workspace, m.id)
+      const parent = data.origin || data.redo
+      const meta = require('./tree').describe(this.state,s.workspace,m.id)
+      return {id:m.id, current:m.id === current, time:m.time, created:data.created || m.time, options:m.options,
+        count:data.points?.length || 0, fork:parent?.index, afterTurn:!!data.origin,
+        label:meta.name || data.label || m.title, parent:parent?.source,
+        note:meta.note,star:meta.star,result:meta.result,
+        pins:pins.filter(pin=>pin.source===m.id).map(pin=>({name:pin.name,count:pin.count}))}
+    })
+  }
+  // Group by the first different turn, even when a fork was made from a fork.
+  alternatives(s, branches) {
+    const result = new Map()
+    if (branches.length < 2) return result
+    let paths = branches.map(branch=>({
+      branch, points:branch.current ? s.points : this.version(s.workspace,branch.id).points || [],
+    })).sort((a,b)=>a.branch.created-b.branch.created || a.branch.id.localeCompare(b.branch.id))
+    for (let i=0; i<s.points.length && paths.length>1; i++) {
+      const groups = new Map()
+      for (const path of paths) {
+        const point = path.points[i]
+        if (!point?.id) continue
+        if (!groups.has(point.id)) groups.set(point.id,[])
+        groups.get(point.id).push(path)
+      }
+      const id = s.points[i].id
+      paths = groups.get(id) || []
+      if (groups.size < 2 || !paths.length) continue
+      const index = [...groups.keys()].indexOf(id)
+      const choices = [...groups.values()].map(group=>group.reduce((a,b)=>
+        a.branch.time >= b.branch.time ? a : b).branch.id)
+      result.set(id,{index,total:choices.length,prev:choices[index-1],next:choices[index+1]})
+    }
+    return result
+  }
+  publish(chat, s) {
+    if (chat.session !== s) return
+    chat.treeRequest = chat.comparison = null
+    const branches = this.branches(chat,s).map(({options,...b})=>b)
+    // Assign compact keys by turn identity, independent of which thread was
+    // active when a sibling was forked. No transcript text is sent here.
+    const keys = new Map()
+    for (const branch of branches) {
+      const points = branch.current ? s.points : this.version(s.workspace,branch.id).points || []
+      branch.path = points.map(p=>{
+        if (!p.id) return null
+        if (!keys.has(p.id)) keys.set(p.id,keys.size)
+        return keys.get(p.id)
+      })
+    }
+    const alternatives = this.alternatives(s,branches)
+    chat.post('versions',{branches, turns:s.points.map(p=>({
+      alternatives:alternatives.get(p.id),
+      id:p.id, count:p.changes?.length, added:p.changes?.reduce((n,c)=>n+(c.added||0),0),
+      removed:p.changes?.reduce((n,c)=>n+(c.removed||0),0),
+    }))})
   }
   // Empty threads have no persisted Codex rollout until the first turn.
   empty(workspace) {
@@ -57,7 +126,7 @@ class Checkpoints {
   async setEmpty(s) {
     const row = s.redo && !s.points.length ? {
       id:'empty:' + s.redo.source, time:Date.now(), title:'回退分支 · 第一轮之前',
-      redo:s.redo, options:s.options,
+      redo:s.redo, options:s.options, extras:s.extras,
     } : undefined
     await this.state.update('emptyBranch.' + s.workspace, row)
   }
@@ -70,10 +139,14 @@ class Checkpoints {
     const data = this.state.get(key(s), {})
     const saved = new Map((data.points || []).map(p => [p.id, p]))
     s.points = s.client.turns.map(t => saved.get(t.id) || {id:t.id})
+    s.origin = data.origin
     s.redo = s.redo || data.redo
+    s.extras = s.extras || data.extras || []
+    s.created = data.created || Date.now()
+    s.label = data.label
   }
   save(s) {
-    return this.state.update(key(s), { points: s.points, redo: s.redo })
+    return this.state.update(key(s), { points: s.points, origin:s.origin, redo: s.redo, extras:s.extras, label:s.label, created:s.created })
   }
   async read(s, threadId = s.threadId) {
     const r = await s.client.request('thread/read', {threadId, includeTurns:true})
@@ -81,21 +154,25 @@ class Checkpoints {
   }
   async original(s) {
     const turns = await this.read(s, s.redo.source)
-    if (turns.length !== s.redo.ids.length || turns.some((t,i) => t.id !== s.redo.ids[i]))
+    if (s.redo.ids.some((id,i)=>turns[i]?.id !== id))
       throw Error('原对话已变化，无法恢复')
     return turns
   }
   async replay(chat, s, preserve = false) {
     const messages = []
     const append = (turn, faded, checkpoint) => {
-      for (const msg of transcript([turn]))
+      for (const msg of transcript([turn])) {
+        if (msg.type === 'user') msg.snippets = this.state.get('snippets.' + turn.id,[])
+        if (msg.type === 'user') msg.images = turn.items.find(i=>i.type === 'userMessage')?.content
+          .filter(c=>c.type === 'image' && c.url?.startsWith('data:image/')).map(c=>c.url)
         messages.push({ ...msg, turn:turn.id, faded, checkpoint })
+      }
     }
     let future = []
     if (s.redo) {
       try {
         const original = s.original || await this.original(s)
-        future = original.slice(s.redo.index)
+        future = original.slice(s.redo.index,s.redo.ids.length)
       } catch (e) {
         if (chat.session === s) chat.post('error', e.message)
       }
@@ -111,17 +188,39 @@ class Checkpoints {
     if (s.redo && !future.length) chat.post('error', '原对话暂不可用，无法显示已回退消息')
   }
   async finish(chat, s, id) {
-    const point = { id, before: s.before }
+    const point = { id, finishedAt:Date.now(), before: s.before, taskMode:s.taskMode, title:s.promptLabel }
+    if (s.promptLabel) s.label = s.promptLabel
+    s.promptLabel = null
     s.before = null
     s.points.push(point)
-    if (!point.before) return
+    if (!point.before) {
+      try {
+        await this.save(s)
+        if (chat.session===s) this.publish(chat,s)
+      } catch(e) { if (chat.session===s) chat.post('error','对话索引保存失败：'+e.message) }
+      return
+    }
     try {
       chat.post('loading', '正在保存检查点…')
-      point.after = await snapshot(s.workspace)
+      const result = await snapshot(s.workspace,'finish',[point.before,...(s.scanOptions || [])])
+      point.after = result.after
+      point.changes = result.changes
+      point.omitted = result.omitted
       await this.save(s)
-      if (chat.session === s) chat.post('checkpoint', id)
+      if (chat.session === s) {
+        chat.post('checkpoint', id)
+        chat.post('scanStats',result.stats)
+        if (result.omitted?.length)
+          chat.post('error','以下文件有版本超出快照范围，回退时将保持现状：' + result.omitted.slice(0,10).join('、'))
+        this.publish(chat,s)
+        await showChanges(chat,s,id)
+      }
     } catch (e) {
-      if (chat.session === s) chat.post('error', '检查点保存失败：' + e.message)
+      if (!point.after) await this.save(s).catch(()=>{})
+      if (chat.session === s) {
+        this.publish(chat,s)
+        chat.post('error', '检查点保存失败：' + e.message)
+      }
     }
   }
 }

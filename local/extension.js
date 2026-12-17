@@ -6,7 +6,11 @@ const v = require('vscode'),
 const { randomUUID } = require('node:crypto'),
   Client = require('./client')
 const drop = require('./drop')
+const {manage, acknowledge} = require('./maintenance')
 const { track } = require('./trace')
+const conflicts = require('./conflicts')
+const tree = require('./tree')
+const {route, showChanges, publishReview, diff, inputFor} = require('./versions')
 const { Checkpoints, plan } = require('./checkpoints')
 const { remote, host, snapshot } = require('./remote')
 const { History, transcript } = require('./history')
@@ -18,9 +22,23 @@ class Chat {
     this.checkpoints = new Checkpoints(ctx.workspaceState)
     this.state = ctx.workspaceState
     this.history = new History(ctx.workspaceState)
+    this.restoreMode()
   }
   rows(workspace) {
-    return this.checkpoints.conversations(workspace, this.history.list(workspace))
+    const groups = this.checkpoints.conversations(workspace, this.history.list(workspace))
+    return this.history.organize(workspace,groups)
+  }
+  async manageHistory() {
+    if (this.busy || this.switching) return
+    try {
+      const {workspace} = await remote('info')
+      const current = () => !this.busy && !this.switching &&
+        workspace === v.workspace.workspaceFolders?.[0]?.uri.toString()
+      await this.history.manage(v.window,this.rows(workspace),current)
+      if (current()) this.showHome()
+    } catch (e) {
+      v.window.showWarningMessage('管理历史对话失败：' + e.message)
+    }
   }
   currentHistoryId() {
     const s = this.session
@@ -28,33 +46,44 @@ class Chat {
   }
   showHome(all = false) {
     const workspace = v.workspace.workspaceFolders?.[0]?.uri.toString()
-    const rows = this.rows(workspace)
+    const rows = this.rows(workspace).filter(row=>!row.archived)
     this.post(all ? 'historyList' : 'recents', {
       current: this.currentHistoryId(),
       total: rows.length,
       rows: rows
         .slice(0, all ? rows.length : 3)
-        .map(({ id, title, time }) => ({ id, title, time })),
+        .map(({ id, title, time, pinned }) => ({ id, title, time, pinned })),
     })
+  }
+  restoreMode() {
+    const folders = v.workspace.workspaceFolders
+    const workspace = folders?.length === 1 ? folders[0].uri.toString() : null
+    const saved = workspace && this.state.get('approvalMode.v1.' + workspace)
+    this.mode = saved === 'auto' || saved === 'full' ? saved : 'ask'
+    this.modeWorkspace = workspace
+    this.commandRules = new Set()
   }
   async selectMode(mode) {
     if (this.busy || !['ask', 'auto', 'full'].includes(mode)) return
     const version = ++this.generation
     const info = await remote('info')
-    if (mode === 'full' && this.mode !== 'full') {
+    let persist = true
+    if (mode === 'full') {
       const result = await v.window.showWarningMessage(
-        '允许当前对话完全访问远端？',
+        '允许完全访问此远端项目？',
         {
           modal: true,
           detail:
             host(v.workspace.workspaceFolders[0].uri) +
             ' · ' +
             info.rootPath +
-            '\n\n命令和写入将不再逐次确认。命令能以 SSH 用户权限访问网络、修改或删除项目以外的远端文件。仅对当前对话有效。',
+            '\n\n命令和写入将不再逐次确认。命令能以 SSH 用户权限访问网络、修改或删除项目以外的远端文件。选择“始终允许此项目”后，重新打开此项目和切换对话时也会自动放行。',
         },
         '允许本次对话',
+        '始终允许此项目',
       )
-      if (result !== '允许本次对话') return
+      persist = result === '始终允许此项目'
+      if (!persist && result !== '允许本次对话') return
     }
     if (
       (await remote('info')).workspace !== info.workspace ||
@@ -66,6 +95,11 @@ class Chat {
     this.mode = mode
     this.modeWorkspace = info.workspace
     this.post('mode', mode)
+    try {
+      await this.state.update('approvalMode.v1.' + info.workspace, persist ? mode : 'ask')
+    } catch (error) {
+      throw Error('审批设置未能保存，请重新选择。' + error.message)
+    }
   }
   directRestore(workspace) {
     return this.state.get('directRestore.' + workspace, false) === true
@@ -74,13 +108,13 @@ class Chat {
     await this.state.update('directRestore.' + workspace, enabled)
     this.post('directRestore', enabled)
   }
-  finishApproval(id, allowed = false, similar = false, direct = false) {
+  finishApproval(id, allowed = false, similar = false, direct = false, selected, resolutions) {
     const pending = this.pendingApproval
     if (!pending || pending.data.id !== id) return
     this.pendingApproval = null
     this.post('approvalClosed', id)
     if (pending.data.name === 'checkpoint')
-      return pending.resolve({ allowed, direct: allowed && direct })
+      return pending.resolve({ allowed, selected, resolutions, direct: allowed && direct })
     const remember = similar && pending.data.name === 'remote_run'
     pending.resolve(!allowed ? '拒绝' : remember ? '允许类似' : '允许一次')
   }
@@ -117,6 +151,7 @@ class Chat {
       dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cbr-')),
       resumeId: choice.redo ? undefined : choice.id,
       redo: choice.redo,
+      extras: choice.extras,
       workspace: info.workspace,
       options: choice.options,
     })
@@ -130,6 +165,7 @@ class Chat {
       if (!messages.length && !s.redo)
         throw Error('该线程未返回历史消息，请检查本机 Codex 会话是否仍存在')
       await this.checkpoints.replay(this, s)
+      this.checkpoints.publish(this,s)
     } catch (e) {
       if (this.session === s) {
         this.close()
@@ -149,15 +185,32 @@ class Chat {
     w.options = { enableScripts: true, localResourceRoots: [] }
     w.onDidReceiveMessage(async (m) => {
       if (this.view !== view) return
+      if (m.type === 'pasteSource') {
+        let source
+        try { source = require('./paste')(v,m.text) } catch {}
+        return this.post('pasteSource',{id:m.id,source})
+      }
+      if (m.type === 'openMerge' || m.type === 'sealMerge') return conflicts.manual(this,m)
+      if (m.type === 'undoRestore') return this.undoRestore(m.id)
+      if (m.type === 'diff') return diff(this,m).catch(e=>this.post('error', e.message))
       if (m.type === 'approvalDecision')
-        return this.finishApproval(m.id, m.allow === true, m.similar === true, m.direct === true)
+        return conflicts.decide(this,m)
       if (this.switching && m.type !== 'ready') {
         if (m.type === 'stop' && this.pendingApproval?.data.name === 'checkpoint')
           this.finishApproval(this.pendingApproval.data.id)
         return
       }
-      if (m.type === 'restore' || m.type === 'redo')
-        return this.restore(m.id, m.type === 'redo')
+      if (m.type === 'versionAction') return tree.handle(this,m)
+      if (m.type === 'keepFile' && !this.busy) {
+        const review = this.review
+        if (review && review.s === this.session && review.id === m.id)
+          publishReview(this,review.s,m.id,review.rows.filter(row=>row.path !== m.path))
+        return
+      }
+      if (['restore','redo','forkAfter','branch','retry','editSend','undoFiles','undoFile','restoreFiles'].includes(m.type))
+        return this.restore(m.id, m.type === 'redo', m)
+      if (m.type === 'reviewTurn' && !this.busy && this.session?.ready)
+        return showChanges(this,this.session,m.id).catch(e=>this.post('error',e.message))
       if (m.type === 'setDirectRestore' && !this.busy) {
         try {
           const { workspace } = await remote('info')
@@ -183,6 +236,7 @@ class Chat {
         this.selectMode(m.mode).catch((e) =>
           v.window.showWarningMessage(e.message),
         )
+      if (m.type === 'manageHistory') return this.manageHistory()
       if (m.type === 'recent' && !this.busy && !m.id) return this.showHome(true)
       if (m.type === 'recent' && !this.busy)
         this.selectHistory(m.id).catch((e) => this.post('error', e.message))
@@ -252,7 +306,7 @@ class Chat {
         (m.text.trim() || m.images?.length) &&
         !this.busy
       )
-        this.ask(m.text, m.taskMode, m.images)
+        this.ask(m.text, m.taskMode, m.images, false, m.snippets)
     })
     view.onDidDispose(() => {
       this.view = null
@@ -261,6 +315,9 @@ class Chat {
     w.html = fs
       .readFileSync(path.join(__dirname, 'chat.html'), 'utf8')
       .replaceAll('NONCE', randomUUID())
+      .replace('/* TREE_VIEW */', () => fs.readFileSync(path.join(__dirname,'tree-view.js'),'utf8'))
+      .replace('/* KATEX_STYLE */', () => fs.readFileSync(path.join(__dirname,'katex.css'),'utf8'))
+      .replace('/* KATEX_BUNDLE */', () => fs.readFileSync(path.join(__dirname,'katex.js'),'utf8') + '\n;')
       .replace(
         '/* MARKED_BUNDLE */',
         () =>
@@ -389,13 +446,12 @@ class Chat {
     this.view?.webview.postMessage({ type, text })
   }
   close() {
+    this.clearRestore()
     this.finishApproval(this.pendingApproval?.data.id)
     this.pendingAddPanel = false
     this.generation++
-    this.commandRules = new Set()
-    this.mode = 'ask'
-    this.modeWorkspace = null
-    this.post('mode', 'ask')
+    this.restoreMode()
+    this.post('mode', this.mode)
     this.showHome()
     if (this.diagnostic) {
       remote('stop', this.diagnostic).catch(() => {})
@@ -403,6 +459,8 @@ class Chat {
     }
     const s = this.session
     this.session = null
+    this.comparison = this.treeRequest = null
+    this.review = null
     if (s) {
       if (s.job)
         remote('stop', s.job).then(
@@ -417,14 +475,93 @@ class Chat {
     this.post('model', '默认模型')
     this.post('idle', '会话已结束')
   }
-  async restore(id, redo) {
+  rememberRestore(s,result,previous,review) {
+    this.clearRestore()
+    if (!result.count && !previous) return
+    const id = randomUUID()
+    this.lastRestore = {id,s,previous,review,pair:result.applied,count:result.count}
+    this.undoTimer = setTimeout(()=>this.clearRestore(),60000)
+    this.undoTimer.unref?.()
+    this.post('restoreNotice',{id,count:result.count})
+  }
+  clearRestore() {
+    clearTimeout(this.undoTimer)
+    if (this.lastRestore) this.post('restoreNotice',null)
+    this.lastRestore = null
+  }
+  async stage(workspace, operation, steps) {
+    try {
+      return await snapshot(workspace,operation,steps)
+    } catch (e) {
+      throw Error(e.message + '。若写入中断，请运行 Codex Remote: 管理检查点')
+    }
+  }
+  async undoRestore(id) {
+    const last = this.lastRestore
+    if (this.busy || !last || last.id !== id || this.session !== last.s) return
+    const {s,previous,pair,review} = last
+    this.switching = this.busy = true
+    this.post('loading','正在撤销上次恢复…')
+    let next
+    try {
+      if (previous) {
+        next = {...previous,dir:fs.mkdtempSync(path.join(os.tmpdir(),'cbr-'))}
+        await this.init(next,s)
+        if (next.goalActive || next.client.turns.length !== previous.ids.length ||
+          next.client.turns.some((t,i)=>t.id !== previous.ids[i]))
+          throw Error('原对话已变化，无法撤销')
+      }
+      if (this.session !== s || s.turn || s.goalActive || next?.client.dead) throw Error('会话已变化')
+      if (v.workspace.textDocuments.some(doc=>doc.isDirty && v.workspace.getWorkspaceFolder(doc.uri)))
+        throw Error('请先保存工作区中的修改')
+      const receipt = last.count && await this.stage(s.workspace,'undo',[[pair[1],pair[0]]])
+      this.clearRestore()
+      if (this.session !== s) return
+      if (previous) {
+        this.session = next
+        next = null
+        this.disposeSession(s)
+        const current = this.session
+        if (!s.points.length || !current.points.length) await this.checkpoints.setEmpty(current)
+        if (current.points.length)
+          await this.history.remember(current.workspace,current.threadId,current.label || '检查点',current.options)
+        this.review = null
+        this.restoreMode()
+        this.post('mode',this.mode)
+        this.post('model',current.options ? [current.options.model,current.options.effort].filter(Boolean).join(' · ') : current.client.label)
+        this.post('fastMode',['priority','fast'].includes(current.options?.serviceTier ?? current.client.selection.serviceTier))
+        await this.checkpoints.replay(this,current)
+        this.checkpoints.publish(this,current)
+        this.showHome()
+      } else {
+        s.extras.pop()
+        await this.checkpoints.save(s)
+        if (review) publishReview(this,s,review.id,review.rows)
+      }
+      await acknowledge(s.workspace,receipt)
+    } catch (e) {
+      this.post('error','撤销恢复：' + e.message)
+    } finally {
+      if (next) this.disposeSession(next)
+      this.switching = this.busy = false
+      this.post('idle','')
+    }
+  }
+  async restore(id, redo, request = {}) {
     const s = this.session
     if (this.busy || !s?.ready || this.switching) return
     if (s.goalActive) return this.post('error', '请先暂停自动目标')
     if (redo && !s.redo) return
+    const pin = request.type === 'pinFork' ? request.pin : null
+    const forkAfter = !!pin || request.type === 'forkAfter'
+    const switching = request.type === 'branch'
+    const single = request.type === 'undoFile'
+    const reapply = request.type === 'restoreFiles'
+    const filesOnly = single || reapply || request.type === 'undoFiles'
+    const resend = request.type === 'retry' || request.type === 'editSend'
     this.busy = this.switching = true
     this.post('loading', '正在核对检查点…')
-    let next
+    let next, followup
     const guard = () => {
       if (this.session !== s || s.turn || s.client.dead) throw Error('会话已变化')
       if (v.workspace.textDocuments.some(doc => doc.isDirty && v.workspace.getWorkspaceFolder(doc.uri)))
@@ -432,100 +569,178 @@ class Chat {
     }
     try {
       guard()
-      const { index, steps, end } = plan(s.points, id, redo && s.redo)
       const turns = await this.checkpoints.read(s)
-      if (turns.length !== s.points.length || turns.some((t,i) => t.id !== s.points[i].id))
+      if (turns.length !== s.points.length || turns.some((t,i)=>t.id !== s.points[i].id))
         throw Error('对话记录已变化，请重新打开历史对话')
-      const partial = redo && end < s.redo.ids.length
-      const original = redo ? await this.checkpoints.original(s) : turns
-      const preview = await snapshot(s.workspace, 'preview', steps)
-      const label = redo ? '恢复到第 ' + end + ' 轮结束时' : '回退到此消息之前'
-      const detail = [
-        '切换对话上下文并恢复 ' + preview.count + ' 个文件。聊天列表只显示最近使用的版本。',
-        ...preview.files,
-        preview.count > preview.files.length ? '…' : '',
-        '本轮期间手动保存的修改也可能被撤回。仅恢复快照内的文件，进程和外部操作不变。'
-      ].filter(Boolean).join('\n')
-      guard()
-      if (!this.directRestore(s.workspace)) {
-        if (!this.view || this.pendingApproval) throw Error('无法显示检查点确认卡片')
-        const u = v.workspace.workspaceFolders[0].uri
-        const data = {
-          id: randomUUID(), name: 'checkpoint', redo,
-          question: '是否' + label + '？', detail, location: host(u) + ' · ' + u.path,
-        }
-        const decision = await new Promise(resolve => {
-          this.pendingApproval = { data, resolve }
-          this.post('approvalRequest', data)
-        })
-        if (!decision.allowed) return
+      if (filesOnly) {
+        const point = s.points.find(p=>p.id === id)
+        if (!point?.after) throw Error('找不到这一轮修改')
+        const steps = reapply ? [[point.before,point.after]] : [[point.after,point.before]]
+        const review = reapply ? {id,s,rows:point.changes ||
+          await snapshot(s.workspace,'stats',[point.before,point.after])} : this.review
+        if (!review || review.s !== s || review.id !== id)
+          throw Error('文件列表已变化，请重新打开')
+        const {changes,ticket} = await snapshot(s.workspace,'preview',steps)
         guard()
-        if (decision.direct) await this.setDirectRestore(s.workspace, true)
+        const paths = new Set(review.rows.map(row=>row.path))
+        const visible = changes.filter(row=>paths.has(row.path) && (!single || row.path === request.path))
+        if (reapply && visible.every(row=>row.unchanged && !row.conflict)) {
+          this.post('restoreNotice',{count:0,matched:true})
+          return
+        }
+        if (!visible.length) throw Error('该文件已处理，请重新打开修改列表')
+        const choices = await conflicts.confirm(this,s,ticket,
+          reapply ? '恢复到此轮结束时的文件内容' : '撤销此轮文件修改',visible,
+          reapply ? '恢复文件' : '撤销修改',!single,false,single)
+        if (!choices) return
+        guard()
+        const result = await this.stage(s.workspace,'begin',[ticket,choices])
+        if (this.session !== s) return
+        if (result.count) {
+          const files = choices.filter(([,a])=>a!=='keep').map(([i])=>({path:changes[i].path}))
+          s.extras.push({index:s.points.length,time:Date.now(),pair:result.applied,files,
+            label:(reapply ? '恢复' : '撤销')+'第 '+(s.points.indexOf(point)+1)+' 轮文件'})
+          this.rememberRestore(s,result,null,review)
+          await this.checkpoints.save(s)
+          await acknowledge(s.workspace,result)
+        }
+        const chosen = new Set(choices.map(([i])=>changes[i].path))
+        publishReview(this,s,id,review.rows.filter(row=>!chosen.has(row.path)))
+        return
       }
-      this.post('loading', redo ? '正在恢复原分支…' : '正在回退…')
+      const branch = (pin || switching) && this.checkpoints.branches(this,s).find(b=>b.id === id && (pin || !b.current))
+      if ((pin || switching) && !branch) throw Error('分支不可用')
+      const anchor = pin ? pin.count-1 : forkAfter ? s.points.findIndex(p=>p.id===id && p.after) : -1
+      if (forkAfter && anchor < 0) throw Error('该轮没有完整的结束检查点')
+      const {index, steps:reverseSteps, end} = switching ? {} :
+        forkAfter ? {index:anchor+1} : plan(s.points,id,redo && s.redo)
+      const source = pin || switching ? branch.id : redo ? s.redo.source : s.threadId
+      const original = pin || switching ? await this.checkpoints.read(s,source) :
+        redo ? await this.checkpoints.original(s) : turns
+      const partial = redo && end < original.length
+      const fork = !switching && (!redo || partial)
+      const length = switching ? original.length : redo ? end : index
+      const expected = original.slice(0,length).map(t=>t.id)
+      const stored = pin || switching || redo ? this.checkpoints.version(s.workspace,source) : s
+      const target = {
+        points:(stored.points || []).slice(0,length),
+        extras:(stored.extras || []).filter(e=>forkAfter ? e.index < length : e.index <= length),
+      }
+      if (target.points.length !== length || target.points.some((p,i)=>p.id !== expected[i]))
+        throw Error('分支检查点与对话不一致，未修改文件')
+      if (pin) {
+        const last = target.points.at(-1)
+        if (!last?.after || last.id!==pin.last) throw Error('节点的原始对话已变化')
+        if (pin.digest!==last.after)
+          target.extras.push({index:length,pair:[last.after,pin.digest]})
+      }
+      // Branch switching restores the working tree including later file actions.
+      // Redo on a message instead selects that turn's completed result.
+      const trailing = target.extras.filter(e=>e.index === length)
+      if (redo && trailing.length) {
+        const point = target.points[length-1]
+        const retained = await snapshot(s.workspace,'turn',
+          [point.before,point.after,trailing.map(e=>e.pair)])
+        target.extras = target.extras.filter(e=>e.index < length)
+          .concat(retained.map(pair=>({index:length,pair})))
+      }
+      const steps = pin ? null : route(s,target)
+      let input
+      if (resend) {
+        input = inputFor(turns[index],request.type === 'editSend' ? request.text : undefined)
+        if (request.type === 'retry') input.snippets = this.state.get('snippets.' + turns[index].id,[])
+        input.mode = s.points[index].taskMode === 'plan' ? 'plan' : ''
+      }
+      const {changes,ticket,omitted} = pin ?
+        await snapshot(s.workspace,'named',[tree.tip(s),pin.digest]) :
+        await snapshot(s.workspace,'preview',steps)
       guard()
+      const label = pin ? '恢复命名节点「'+pin.name+'」并从第 '+length+' 轮新建分支' : forkAfter ? '恢复第 '+length+' 轮回答结束时的代码和对话，并新建分支' : switching ? '切换到分支「' + branch.label + '」' :
+        redo ? '恢复到第 ' + end + ' 轮结束时' : resend ? '回退到此轮之前并重新发送' : '回退到此消息之前'
+      const action = forkAfter ? '新建分支' : switching ? '切换分支' : redo ? '恢复到此轮' : resend ? '重新发送' : '确认回退'
+      const notice = omitted.length ? '（' + omitted.length + ' 个文件超出快照范围，将保持原样：' +
+        omitted.slice(0,4).join('、') + '）' : ''
+      const choices = forkAfter && !pin && !changes.length && !notice ? [] :
+        await conflicts.confirm(this,s,ticket,label+notice,changes,action,fork && !forkAfter,!notice && !switching && !resend && !forkAfter)
+      if (!choices) return
+      guard()
+      this.post('loading', '正在切换对话和文件…')
       next = {
         dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cbr-')),
         workspace: s.workspace,
-        options: redo ? s.redo.options : s.options,
-        resumeId: redo ? s.redo.source : index ? s.threadId : undefined,
-        forkThrough: partial ? original[end - 1].id : !redo && index ? turns[index - 1].id : undefined,
+        options: pin || switching ? branch.options : redo ? s.redo.options : s.options,
+        resumeId: length ? source : undefined,
+        forkThrough: fork && length ? expected[length-1] : undefined,
       }
-      await this.init(next, s)
+      await this.init(next,s)
       guard()
-      const expected = original.slice(0, redo ? end : index).map(t => t.id)
-      if (next.client.turns.length !== expected.length ||
-          next.client.turns.some((t,i) => t.id !== expected[i]) ||
-          ((!redo || partial) && next.threadId === next.resumeId) || next.goalActive)
+      if (next.client.turns.length !== length ||
+          next.client.turns.some((t,i)=>t.id !== expected[i]) ||
+          (fork ? next.threadId === source : next.threadId !== source) || next.goalActive)
         throw Error('目标对话与检查点不一致，已取消恢复')
-      if (partial) {
-        const offset = end - index
-        next.points = s.points.slice(0,index).concat(s.redo.steps.slice(0,offset)
-          .map(([before,after],i) => ({id:original[index+i].id, before, after})))
-        next.redo = { ...s.redo, index:end, steps:s.redo.steps.slice(offset) }
+      next.points = target.points
+      next.extras = target.extras
+      if (forkAfter) {
+        // A new conversation inherits the prefix only. It has no Redo tail.
+        next.origin = {source,index:length}
+      } else if (partial) {
+        const remaining = stored.points.slice(end)
+        next.redo = { ...s.redo, index:end, ids:original.map(t=>t.id),
+          steps:remaining.map(p=>[p.before,p.after]) }
         next.original = original
-      } else if (!redo) {
-        next.points = s.points.slice(0,index)
-        const forward = steps.slice().reverse().map(([a,b]) => [b,a])
-        // Rewinding again on the same path keeps all later turns reachable.
+      } else if (fork) {
+        const forward = reverseSteps.slice().reverse().map(([a,b])=>[b,a])
         if (s.redo && s.points.length === s.redo.index) {
           next.original = await this.checkpoints.original(s)
           next.redo = { ...s.redo, index, steps:forward.concat(s.redo.steps) }
         } else {
           next.original = turns
-          next.redo = {
-            source:s.threadId, options:s.options, index, ids:turns.map(t=>t.id), steps:forward,
-          }
+          next.redo = {source:s.threadId, options:s.options, index, ids:turns.map(t=>t.id), steps:forward}
         }
       }
-      if (!redo || partial) await this.checkpoints.save(next)
       guard()
       if (next.client.dead) throw Error('目标会话已关闭')
-      await snapshot(s.workspace, 'apply', steps)
+      const applied = await this.stage(s.workspace,'begin',[ticket,choices])
+      if (applied.retained) next.extras.push({index:length,pair:applied.retained})
       if (this.session !== s) return
       this.session = next
       next = null
       this.disposeSession(s)
-      this.mode = 'ask'
-      this.commandRules.clear()
-      this.post('mode', 'ask')
-      this.post('taskMode', '')
+      this.restoreMode()
+      this.post('mode',this.mode)
+      this.post('taskMode','')
       const current = this.session
+      this.rememberRestore(current,applied,{
+        workspace:s.workspace,options:s.options,resumeId:s.points.length ? s.threadId : undefined,
+        redo:s.redo,extras:s.extras,ids:s.points.map(p=>p.id),
+      })
+      if (fork) {
+        current.label = pin ? '从「'+pin.name+'」分叉' : forkAfter ? '新分支 · 第 '+length+' 轮后' : length ? '检查点 · 第 ' + length + ' 轮' : '第一轮之前'
+      }
+      if (fork || applied.retained || (redo && trailing.length)) await this.checkpoints.save(current)
       this.post('model', current.options ? [current.options.model,current.options.effort].filter(Boolean).join(' · ') : current.client.label)
       this.post('fastMode', ['priority','fast'].includes(current.options?.serviceTier ?? current.client.selection.serviceTier))
-      await this.checkpoints.replay(this, current, true)
-      if (!current.client.turns.length || (!s.points.length && redo))
-        await this.checkpoints.setEmpty(current)
-      if (current.client.turns.length)
-        await this.history.remember(current.workspace, current.threadId, transcript(current.client.turns)[0]?.text || '检查点', current.options)
+      this.review = null
+      this.post('changes',null)
+      await this.checkpoints.replay(this,current,!switching && !forkAfter)
+      if (!length || !s.points.length) await this.checkpoints.setEmpty(current)
+      if (length) await this.history.remember(current.workspace,current.threadId,transcript(current.client.turns)[0]?.text || '检查点',current.options)
       this.showHome()
+      this.checkpoints.publish(this,current)
+      const last = current.points.at(-1)
+      if (switching && last?.changes && !trailing.length)
+        publishReview(this,current,last.id,last.changes)
+      await acknowledge(s.workspace,applied)
+      if (this.session === current && forkAfter) this.post('forkReady',length)
+      if (this.session === current) followup = input
     } catch (e) {
-      this.post('error', '检查点：' + e.message)
+      this.post('error','检查点：' + e.message + (this.session !== s ? '。文件可能已写入，请运行 Codex Remote: 管理检查点' : ''))
     } finally {
       if (next) this.disposeSession(next)
       this.switching = this.busy = false
-      this.post('idle', '')
+      this.post('idle','')
     }
+    if (followup) return this.ask(followup.text,followup.mode,followup.images,true,followup.snippets)
   }
   disposeSession(s) {
     s.client?.close()
@@ -542,6 +757,7 @@ class Chat {
     )
       throw Error('远程工作区不匹配')
     s.workspace = info.workspace
+    s.rootPath = info.rootPath
     const cfg = v.workspace.getConfiguration('remoteBridge')
     const bin = cfg.inspect('codexPath')?.globalValue || 'codex'
     const node = cfg.inspect('nodePath')?.globalValue || 'node'
@@ -701,7 +917,7 @@ class Chat {
     if (active || s.goalActive) this.post('taskMode', active ? 'goal' : '')
     s.goalActive = active
   }
-  async ask(text, taskMode, images = []) {
+  async ask(text, taskMode, images = [], replayed = false, snippets = []) {
     if (!Array.isArray(images) || images.length > 6 ||
         images.some(url => typeof url !== 'string' || !/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) ||
         images.reduce((sum, url) => sum + url.length, 0) > 16 * 1024 ** 2 + 256)
@@ -717,7 +933,12 @@ class Chat {
     }
     if (!images.length && text.trim() === '/doctor') return this.doctor()
     this.busy = true
-    this.post('user', text)
+    this.clearRestore()
+    snippets = Array.isArray(snippets) ? snippets.filter(r=>r && typeof r.path==='string' &&
+      [r.from,r.to,r.start,r.end].every(Number.isSafeInteger)) : []
+    if (replayed) this.post('resubmitted',{text,images,snippets})
+    else if (snippets.length) this.post('taggedUser',{text,snippets})
+    else this.post('user', text)
     let s = this.session
     try {
       if (!s) {
@@ -737,12 +958,19 @@ class Chat {
         this.session !== s
       )
         throw Error('项目已变更')
-      if (v.workspace.getConfiguration('remoteBridge').get('checkpoints', true)) {
+      s.taskMode = taskMode
+      s.promptLabel = text.trim().split('\n')[0].slice(0,80)
+      s.before = null
+      const config = v.workspace.getConfiguration('remoteBridge')
+      if (config.get('checkpoints', true)) {
         this.post('loading', '正在创建检查点…')
+        const quota = config.get('snapshotLimitMiB',0)
+        s.scanOptions = [Number(config.get('incrementalSnapshots',false) === true),
+          Number.isSafeInteger(quota) && quota > 0 ? quota : 0]
         try {
-          s.before = await snapshot(s.workspace)
+          s.before = await snapshot(s.workspace,'capture',s.scanOptions)
         } catch (e) {
-          if (this.session === s) this.post('error', '本轮无检查点：' + e.message)
+          throw Error('未能创建检查点，本次提问未发送。' + e.message)
         }
         if (this.session !== s) return
         this.post('loading', '正在处理…')
@@ -755,7 +983,7 @@ class Chat {
         this.syncGoal(s, result.goal)
       }
       const selection = s.options || s.client.selection
-      await s.client.request('turn/start', {
+      const started = await s.client.request('turn/start', {
         collaborationMode: {
           mode: taskMode === 'plan' ? 'plan' : 'default',
           settings: {
@@ -778,6 +1006,9 @@ class Chat {
           ...images.map(url => ({ type: 'image', url })),
         ],
       })
+      if (snippets.length && started?.turn?.id)
+        await this.state.update('snippets.' + started.turn.id,snippets)
+          .catch(e=>this.post('error','引用标签保存失败：'+e.message))
       await this.checkpoints.promoteEmpty(s)
         .catch(e => this.post('error', '分支索引保存失败：' + e.message))
       await this.history
@@ -786,10 +1017,8 @@ class Chat {
       this.showHome()
     } catch (e) {
       if (s !== this.session) return
-      this.post(
-        'error',
-        e.message + ' · 请检查当前 SSH 工作区及本机 Codex 登录状态',
-      )
+      this.post('error',e.message.startsWith('未能创建检查点') ? e.message :
+        e.message + ' · 请检查当前 SSH 工作区及本机 Codex 登录状态')
       this.close()
     }
   }
@@ -799,6 +1028,7 @@ exports.activate = (ctx) => {
   const chat = new Chat(ctx)
   drop.install(v, ctx, chat)
   ctx.subscriptions.push(
+    v.commands.registerCommand('remoteBridge.manageCheckpoints', () => manage(chat)),
     v.window.registerWebviewViewProvider('remoteBridge.chat', chat, {
       webviewOptions: { retainContextWhenHidden: true },
     }),

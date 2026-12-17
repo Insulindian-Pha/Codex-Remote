@@ -48,10 +48,12 @@ const v = {
 Module._load = function (name, ...args) {
   return name === 'vscode' ? v : load.call(this, name, ...args)
 }
+const savedModes = new Map()
 require('./local/extension').activate({
   subscriptions: [],
   workspaceState: {
-    get: () =>
+    update: async (key,value) => savedModes.set(key,value),
+    get: key => savedModes.get(key) ??
       [1, 4, 3, 2]
         .map((time) => ({
           workspace: 'demo',
@@ -122,7 +124,22 @@ assert.deepEqual(messages.at(-1).text.rows.map(r => r.id), ['4', '3', '2', '1'])
   assert.equal(chat.mode, 'ask')
   await chat.selectMode('auto')
   assert.equal(chat.mode, 'auto')
+  send({type:'new'})
+  assert.equal(chat.mode,'auto')
   change()
+  assert.equal(chat.mode,'auto')
+  decision = '始终允许此项目'
+  await chat.selectMode('full')
+  send({type:'new'})
+  assert.equal(chat.mode,'full')
+  v.workspace.workspaceFolders = [{uri:{...uri,toString:()=> 'another-project'}}]
+  change()
+  assert.equal(chat.mode,'ask')
+  v.workspace.workspaceFolders = [{uri}]
+  change()
+  assert.equal(chat.mode,'full')
+  await chat.selectMode('ask')
+  send({type:'new'})
   assert.equal(chat.mode, 'ask')
   const pending = chat.selectMode('full')
   send({ type: 'new' })

@@ -81,7 +81,8 @@ const runner = [
   'for ((i=0;i<100;i++)); do [[ -e "$d/go" ]] || break; /bin/sleep .1; done',
 ].join('\n')
 
-function run(base, command, id, progress) {
+function run(base, command, id, progress, internal = false) {
+  const cap = internal ? 16 * 1024 * 1024 : 48000
   progress('terminal')
   const dir = base.with({ path: '/tmp/codex-bridge-' + randomUUID() })
   const file = (name) => v.Uri.joinPath(dir, name)
@@ -90,7 +91,7 @@ function run(base, command, id, progress) {
     name: 'Codex · ' + host(base),
     cwd: base,
     shellPath: '/bin/bash',
-    shellArgs: ['-ic', runner],
+    shellArgs: ['-ic', internal ? runner.replace('head -c 192000', 'head -c ' + cap) : runner],
     env: {
       CB_DIR: dir.path,
       CB_ROOT: base.path,
@@ -129,7 +130,7 @@ function run(base, command, id, progress) {
         fail(err)
       } else {
         fs.delete(file('go')).catch(() => {})
-        ok({ code, output, truncated: output.length >= 48000 })
+        ok({ code, output, truncated: output.length >= cap })
       }
     }
     jobs.set(id, () => finish(Error('已停止')))
@@ -165,10 +166,10 @@ function run(base, command, id, progress) {
       } else {
         const status = (await read('status'))?.trim()
         if (done) return
-        const data = output.length >= 48000 ? output : await read('out')
+        const data = internal && status === undefined ? undefined : output.length >= cap ? output : await read('out')
         if (done) return
-        if (data !== undefined && output !== data.slice(0, 48000)) {
-          output = data.slice(0, 48000)
+        if (data !== undefined && output !== data.slice(0, cap)) {
+          output = data.slice(0, cap)
           progress('running', output)
         }
         if (status !== undefined) {
@@ -420,12 +421,30 @@ exports.snapshot = async (workspace, op = 'capture', steps = []) => {
   const id = randomUUID()
   try {
     const cmd = "/usr/bin/python3 -I -S - '" + payload + "' <<'CB_SNAPSHOT'\n" + source + "\nCB_SNAPSHOT"
-    const { code, output } = await run(base, cmd, id, () => {})
+    const { code, output, truncated } = await run(base, cmd, id, () => {}, true)
+    if (truncated) throw Error('检查点输出超过 16 MiB，无法读取。请缩小工作区或分段恢复。')
     if (code) throw Error(output.slice(-300) || '远端快照程序失败')
     const data = JSON.parse(output.trim().split('\n').pop())
     if (data.error) throw Error(data.error)
     return data.result
   } finally {
     jobs.delete(id)
+  }
+}
+
+exports.reviewDiff = async (workspace, item, title, pinned) => {
+  if (item.binary) throw Error('无法预览二进制文件')
+  const data = await exports.snapshot(workspace, 'diff', item.blobs)
+  if (root().toString() !== workspace) throw Error('远端项目已切换')
+  const uris = data.map(encoded => {
+    const uri = v.Uri.from({scheme:'bridge-review', path:'/' + randomUUID() + '/' + path.basename(item.path)})
+    previews.set(uri.toString(), Buffer.from(encoded,'base64').toString('utf8'))
+    return uri
+  })
+  try {
+    await v.commands.executeCommand('vscode.diff', ...uris, title + ' · ' + item.path,
+      {preview:!pinned, preserveFocus:true})
+  } finally {
+    for (const uri of uris) previews.delete(uri.toString())
   }
 }

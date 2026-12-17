@@ -11,6 +11,41 @@ class History {
       .filter((row) => row.workspace === workspace)
       .sort((a, b) => b.time - a.time)
   }
+  // Presentation metadata belongs to the shared conversation, not its latest fork.
+  organize(workspace, groups) {
+    return groups.map(group => {
+      const key = 'historyView.v1.' + workspace + ':' + group.rootId
+      const {alias, pinned, archived} = this.state.get(key, {})
+      return {...group, key, title:alias || group.title, pinned:!!pinned, archived:!!archived}
+    }).sort((a,b) => Number(b.pinned)-Number(a.pinned) || b.time-a.time)
+  }
+  async manage(window, groups, current) {
+    if (!groups.length) return window.showInformationMessage('此项目还没有历史对话。')
+    const selected = await window.showQuickPick(groups.map(row => ({
+      label:row.title, row,
+      description:[row.archived ? '已归档' : row.pinned ? '已置顶' : '',
+        new Date(row.time).toLocaleString(), row.members.length + ' 个分支'].filter(Boolean).join(' · '),
+    })), {title:'管理历史对话',placeHolder:'按标题查找，包括已归档对话'})
+    if (!selected || !current()) return
+    const row = selected.row
+    const actions = [{label:'重命名',action:'rename'},
+      {label:row.archived ? '取消归档' : '归档',action:'archive'}]
+    if (!row.archived) actions.push({label:row.pinned ? '取消置顶' : '置顶',action:'pin'})
+    const choice = await window.showQuickPick(actions,{title:row.title})
+    if (!choice || !current()) return
+    const changes = {}
+    if (choice.action === 'rename') {
+      const value = await window.showInputBox({title:'重命名对话',value:row.title,
+        prompt:'最多 90 个字符，留空恢复原始标题',
+        validateInput:text=>text.trim().length > 90 ? '标题过长' : undefined})
+      if (value === undefined || !current()) return
+      changes.alias = value.trim() || null
+    } else if (choice.action === 'archive') {
+      changes.archived = !row.archived
+      changes.pinned = false
+    } else if (choice.action === 'pin') changes.pinned = !row.pinned
+    await this.state.update(row.key,{...this.state.get(row.key,{}),...changes})
+  }
   async remember(workspace, id, text, options) {
     const rows = this.state.get(key, [])
     const previous = rows.find((x) => x.id === id && x.workspace === workspace)
@@ -54,4 +89,23 @@ function transcript(turns) {
   }
   return out
 }
-module.exports = { History, transcript }
+// Only short plain-text excerpts leave the host. Never use progress updates as results.
+function overview(turn) {
+  const items = turn.items || []
+  const prompts = transcript([{items:items.filter(x=>x.type==='userMessage')}])
+  const question = prompts.map(x=>x.text.split('\n\n引用远程路径（以 / 结尾的是文件夹，请按需列目录和读取）：')[0]).join(' ')
+  const final = items.findLast(x=>x.type==='agentMessage' && x.phase==='final_answer')
+  const answer = final || (turn.status==='completed' && items.findLast(x=>
+    x.type==='plan' || (x.type==='agentMessage' && !x.phase)))
+  function clip(text,limit) {
+    const clean = text.slice(0,8192).replace(/```[\s\S]*?(?:```|$)/g,' [代码] ')
+      .replace(/!?\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/^\s*#{1,6}\s+/gm,'')
+      .replace(/\*\*|`/g,'').replace(/\s+/g,' ').trim()
+    const chars = Array.from(clean.slice(0,limit*2+2))
+    return chars.length>limit ? chars.slice(0,limit).join('')+'…' : clean
+  }
+  return {title:clip(question,120),answer:clip(answer?.text || '',180),
+    state:({failed:'失败',interrupted:'已中断'})[turn.status],
+    time:turn.completedAt ? turn.completedAt*1000 : undefined}
+}
+module.exports = { History, transcript, overview }

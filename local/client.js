@@ -184,7 +184,7 @@ class Client {
   }
   async start(resumeId, lastTurnId) {
     await this.request('initialize', {
-      clientInfo: { name: 'codex_remote_bridge', version: '0.6.4' },
+      clientInfo: { name: 'codex_remote_bridge', version: require('./package.json').version },
       capabilities: { experimentalApi: true },
     })
     this.send({ method: 'initialized', params: {} })

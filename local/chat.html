@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; img-src data:; style-src 'nonce-NONCE'; script-src 'nonce-NONCE'"
+      content="default-src 'none'; img-src data:; font-src data:; style-src 'nonce-NONCE'; script-src 'nonce-NONCE'"
     />
     <style nonce="NONCE">
       * {
@@ -117,6 +117,15 @@
         background: var(--soft);
       }
       .user:has(.checkpoint) { position: relative; padding-right: 40px; }
+      .user:has(.variants:not([hidden])) { margin-bottom:39px; }
+      .variants { position:absolute; right:0; top:100%; display:flex; align-items:center;
+        gap:2px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; user-select:none; }
+      .variants button { padding:0; min-height:24px; width:24px; font-size:19px; line-height:1; }
+      .user:has(.variants:not([hidden])) .turnTools { right:124px; }
+      @media (max-width:520px) {
+        .user:has(.variants:not([hidden])) .turnTools { right:0; top:auto; bottom:100%; }
+      }
+      #history[data-busy="true"] .variants, [data-faded="true"] .variants { visibility:hidden; }
       .checkpoint { position: absolute; right: 6px; top: 5px; opacity: 0; transition: opacity .12s; }
       .user:hover .checkpoint, .checkpoint:focus-visible { opacity: 1; }
       .checkpoint:hover, .redo:hover { color: var(--vscode-textLink-foreground); }
@@ -124,6 +133,8 @@
       #history > [data-faded="true"]:is(:hover,:focus-within) { opacity: .88; }
       .user[data-faded="true"] .checkpoint { opacity: 1; }
       .redo svg { transform: scaleX(-1); }
+      .markdown > .forkAfter { vertical-align:middle; color:var(--muted); font-size:12px; margin-left:6px; }
+      #history[data-busy="true"] .forkAfter, [data-faded="true"] .forkAfter { display:none; }
       .markdown > .copy { display: inline-flex; vertical-align: middle; }
       .markdown > .redo { display: none; margin-left: 4px; vertical-align: middle; }
       .markdown[data-faded="true"] > .redo { display: inline-flex; }
@@ -235,7 +246,7 @@
         content: attr(placeholder);
         pointer-events: none;
       }
-      #prompt .ref {
+      #prompt .ref, .user .ref {
         display: inline-flex;
         align-items: center;
         vertical-align: middle;
@@ -248,6 +259,11 @@
         font-size: 12px;
         cursor: pointer;
       }
+      #prompt .snippet { color:var(--vscode-textLink-foreground,#65baff); background:color-mix(in srgb,currentColor 13%,transparent); }
+      #prompt .snippet svg { width:13px; height:13px; flex:none; }
+      .user .ref { cursor:default; white-space:nowrap; }
+      .user .ref, #prompt .ref { color:var(--vscode-textLink-foreground,#65baff); background:color-mix(in srgb,currentColor 13%,transparent); }
+      .user .ref svg { width:13px; height:13px; flex:none; }
       .ref span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
       #prompt:empty::before {
         color: var(--vscode-input-placeholderForeground, var(--muted));
@@ -712,7 +728,7 @@
       #recentResults .active { background: color-mix(in srgb, var(--fg) 11%, transparent); }
       #recentResults small { flex: none; color: var(--muted); font-size: 12px; }
       #recentResults div { padding: 12px; text-align: center; color: var(--muted); }
-      #recentMore { justify-content: center; border-top: 1px solid var(--soft); color: var(--muted); }
+      #recentMore, #manageHistory { flex:none; justify-content: center; border-top: 1px solid var(--soft); color: var(--muted); }
       #approval {
         flex: none;
         max-height: 52vh;
@@ -769,12 +785,144 @@
       #approvalInfo #allowSimilar { flex: 1; }
       #ruleLabel { display: inline-flex; padding: 6px 9px; cursor: help; color: var(--muted); }
       #ruleLabel svg { width: 14px; height: 14px; }
+      #reviewDock, #rewrite {
+        flex: none; background: var(--vscode-sideBar-background, #24272d);
+        border: 1px solid var(--line); border-radius: 15px 15px 8px 8px;
+        padding: 5px 9px 10px; margin: 7px 1px -13px; font-size: 12px;
+        box-shadow: 0 -4px 14px #0000000b;
+      }
+      body:has(#reviewDock:not([hidden]), #rewrite:not([hidden])) #composer {
+        position: relative; background: var(--vscode-editor-background,#202328);
+      }
+      body:has(#approval:not([hidden])) :is(#reviewDock,#rewrite),
+      body:has(#rewrite:not([hidden])) #reviewDock { display:none; }
+      .reviewBar, .fileRow, .lineStats, .turnTools { display:flex; align-items:center; gap:4px; }
+      .reviewBar button, .fileRow button, .turnTools button { padding:2px 5px; min-height:22px; font-size:12px; }
+      .reviewBar, .turnTools { color:var(--muted); }
+      .reviewBar > :first-child { margin-right:auto; }
+      #reviewAll, #sendEdit { background:var(--soft); color:var(--fg); }
+      #reviewRows, #restoreRows { max-height:22vh; overflow:auto; margin:3px 0 5px; }
+      #restoreRows { max-height:20vh; margin-bottom:10px; }
+      .fileRow { min-width:0; padding:1px 0; }
+      .fileRow button { min-width:0; max-width:100%; justify-content:flex-start; color:var(--fg); }
+      #reviewRows { display:block; padding:0; border-bottom:0; }
+      #reviewRows .fileRow { width:100%; border-radius:6px; border-bottom:0; }
+      #reviewRows .fileRow:is(:hover,:focus-within) { background:var(--soft); }
+      #reviewRows .fileRow > button { flex:1; }
+      .fileActions { display:flex; flex:none; gap:1px; opacity:0; pointer-events:none; }
+      .fileRow:is(:hover,:focus-within) .fileActions { opacity:1; pointer-events:auto; }
+      .fileActions button { color:var(--muted); }
+      .fileActions button svg { color:inherit; }
+      .fileActions button:first-child:hover { color:var(--vscode-errorForeground,#ef806e); }
+      .fileActions button:last-child:hover { color:var(--vscode-gitDecoration-addedResourceForeground,#6bbd85); }
+      #reviewDock[data-busy="true"] .fileActions { visibility:hidden; }
+      .fileRow input { margin:0; accent-color:var(--vscode-button-background); }
+      .fileRow svg { width:14px; height:14px; color:var(--vscode-symbolIcon-fileForeground,#86b4df); flex:none; }
+      .fileRow small { color:var(--muted); font-size:11px; }
+      .lineStats { flex:none; font-size:11px; font-variant-numeric:tabular-nums; }
+      .lineStats span:first-child { color:var(--vscode-gitDecoration-addedResourceForeground,#6bbd85); }
+      .lineStats span:last-child { color:var(--vscode-gitDecoration-deletedResourceForeground,#ef806e); }
+      .turnTools { position:absolute; right:0; top:100%; padding:2px 0; z-index:2;
+        opacity:0; pointer-events:none; background:var(--vscode-sideBar-background,#24272d);
+        border-radius:9px; white-space:nowrap; }
+      .user:hover .turnTools, .user:focus-within .turnTools { opacity:1; pointer-events:auto; }
+      #history[data-busy="true"] .turnTools, [data-faded="true"] .turnTools { display:none; }
+      .turnTools svg { width:14px; height:14px; }
+      #editText { box-sizing:border-box; resize:vertical; width:100%; min-height:72px;
+        max-height:28vh; font:inherit; padding:6px; background:var(--soft); color:var(--fg);
+        border:0; border-radius:8px; margin:4px 0; }
+      #branchList { position:absolute; top:42px; left:12px; right:12px; z-index:14;
+        max-height:calc(100vh - 54px); overflow:auto; border:1px solid var(--line); border-radius:14px;
+        background:var(--vscode-editorWidget-background,#23272d); box-shadow:0 6px 24px #0003; padding:7px; }
+      #branchList .tree { position:relative; max-height:52vh; overflow:auto; }
+      #branchList svg { position:absolute; top:0; left:0; pointer-events:none; }
+      #branchList .canvas { position:relative; }
+      #branchList .branchRow { display:flex; align-items:center; gap:8px; text-align:left;
+        width:100%; height:30px; padding:0 8px 0 var(--rail); font-size:12px; border-radius:4px; }
+      #branchList .caption { min-width:0; flex:1; }
+      #branchList .detail, #branchList .number { color:var(--muted); font-size:11px; flex:none; }
+      #branchList .current { background:var(--vscode-list-inactiveSelectionBackground,var(--soft)); opacity:1; }
+      #branchList .junction { color:var(--muted); font-size:11px; }
+      #branchList .badge { color:var(--vscode-badge-foreground,#fff); background:var(--vscode-badge-background,#276898);
+        font-size:10px; border-radius:4px; padding:1px 5px; flex:none; }
+      #branchNav { display:flex; flex:none; align-items:center; gap:0; }
+      #branchNav > button:not(#branches) { width:23px; padding:0; font-size:19px; }
+      #branches { flex:none; font-size:12px; color:var(--muted); }
+      #restoreRows { max-height:26vh; }
+      .conflictPanel { border-left:2px solid var(--vscode-editorWarning-foreground,#c79042); padding:4px 8px; margin:0 4px 9px; font-size:12px; color:var(--muted); }
+      .conflictPanel button { padding:2px 6px; font-size:12px; min-height:24px; margin:4px 3px 0 0; border:1px solid var(--line); }
+      .conflictPanel button[aria-pressed="true"] { background:var(--vscode-button-background,#2863a2); color:var(--vscode-button-foreground,white); }
+      .conflictPanel .reason { color:var(--vscode-editorWarning-foreground,#e3b361); }
+      #restoreNotice { display:flex; align-items:center; justify-content:space-between; flex:none; padding:4px 10px; background:var(--soft); color:var(--muted); border-radius:10px; font-size:12px; }
+      #restoreNotice button { color:var(--vscode-textLink-foreground,#83bffa); }
+      body:has(#approval:not([hidden])) #restoreNotice { display:none; }
+      #branchPins { display:flex; flex-wrap:wrap; gap:4px; max-height:16vh; overflow:auto; padding-block:4px; }
+      #branchPins button { color:var(--vscode-charts-yellow,#eabd57); font-size:11px; max-width:100%; }
+      .user.traceTarget { outline:2px solid var(--vscode-focusBorder,#4b9eff); outline-offset:2px; }
+      #versionPanel {
+        position:absolute; inset:40px 8px 12px; z-index:25;
+        display:flex; flex-direction:column; border:1px solid var(--line); border-radius:12px;
+        background:var(--vscode-editorWidget-background,#23272d); box-shadow:0 8px 30px #0004;
+        overflow:hidden; font-size:12px;
+      }
+      #versionPanel .versionHead, #versionTabs, .versionLine, #branchActions {
+        display:flex; align-items:center; flex-wrap:wrap; gap:5px;
+      }
+      #versionPanel .versionHead { padding:8px 12px 2px; justify-content:space-between; font-size:13px; }
+      #versionTabs { border-bottom:1px solid var(--line); padding:4px 10px 8px; }
+      #versionTabs button { flex:1; justify-content:center; }
+      #versionPanel button, #branchActions button { font:inherit; min-height:24px; padding:2px 7px;
+        border-radius:6px; color:var(--muted); }
+      #versionPanel button:hover, #branchActions button:hover { background:var(--soft); color:var(--fg); }
+      #versionPanel button:focus-visible, #versionPanel select:focus, #versionPanel input:focus {
+        outline:1px solid var(--vscode-focusBorder,#539ddb); outline-offset:-1px; }
+      #versionPanel button[aria-pressed=true] { background:var(--soft); color:var(--fg); font-weight:600; }
+      #versionPanel button.primary { background:var(--vscode-button-background,#226bb5);
+        color:var(--vscode-button-foreground,#fff); }
+      #versionPanel button:disabled { opacity:.55; cursor:default; }
+      #versionBody { overflow:auto; padding:4px 10px 12px; overscroll-behavior:contain; overflow-wrap:anywhere; }
+      #versionStatus { color:var(--vscode-editorWarning-foreground,#e3b361); padding:4px 12px; overflow-wrap:anywhere; }
+      #versionStatus:empty { display:none; }
+      #versionBody select, #versionBody input[type=search] { flex:1; min-width:0; max-width:100%; width:100%;
+        background:var(--vscode-input-background,#34383f); border:1px solid var(--line); color:var(--fg);
+        padding:5px 7px; margin:5px 0; border-radius:5px; font:inherit; }
+      #versionBody input[type=checkbox] { flex:none; margin:0 4px 0 0; }
+      #versionBody .versionLine { margin:4px 0; }
+      #versionBody .versionLine strong { flex:1; min-width:60px; }
+      #versionBody .versionLine strong.sideLabel { flex:none; min-width:15px; text-align:center; }
+      #versionBody .versionLine select { width:0; }
+      .versionHint { color:var(--muted); font-size:11px; }
+      .versionItem summary { cursor:pointer; padding:3px 0; }
+      .versionItem summary:focus-visible { outline:1px solid var(--vscode-focusBorder,#539ddb); }
+      .versionItem .answerClip { color:var(--muted); margin:3px 0; display:-webkit-box;
+        -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+      .versionItem[open] .answerClip { display:block; }
+      .versionItem { border-bottom:1px solid var(--line); padding:7px 2px; }
+      .versionItem.selected { border-left:2px solid var(--vscode-focusBorder,#539ddb); padding-left:7px; }
+      .versionNote { white-space:pre-wrap; margin:5px 0; }
+      #versionBody .star { color:var(--vscode-charts-yellow,#f0bb50); font-size:16px; }
+      #versionBody .passed { color:var(--vscode-charts-green,#5cc492); }
+      #versionBody .fileLink { display:block; flex:1; min-width:0; width:100%; padding:2px 0;
+        text-align:left; color:var(--vscode-textLink-foreground,#70b9ff); white-space:normal; overflow-wrap:anywhere; }
+      #versionBody .summary { position:sticky; top:-4px; background:var(--vscode-editorWidget-background,#23272d);
+        padding-block:6px; z-index:1; border-bottom:1px solid var(--line); }
+      .versionBlocks label { display:block; cursor:pointer; padding:6px 0; border-top:1px solid var(--line); }
+      .versionBlocks pre { margin:1px 0; padding:2px 5px; white-space:pre-wrap; overflow-wrap:anywhere; }
+      .versionBlocks .plus { background:var(--vscode-diffEditor-insertedTextBackground,#39b66b28); }
+      .versionBlocks .minus { background:var(--vscode-diffEditor-removedTextBackground,#ef536028); }
+      #branchActions { border-top:1px solid var(--line); padding-top:6px; justify-content:space-around; }
+      #branchActions button { color:var(--vscode-textLink-foreground,#70b9ff); }
+      /* KATEX_STYLE */
+      .markdown .formula-block { display:block; overflow-x:auto; padding:4px 0; margin:8px 0; }
+      .markdown .formula-block .katex-display { margin:0; }
+      .markdown .formula-block .katex-display > .katex { width:max-content; min-width:100%; }
+      .markdown .katex { font-size:1.1em; }
     </style>
   </head>
   <body>
     <header>
       <span class="ellipsis" id="title">聊天</span
-      ><button id="jump" hidden title="回到底部" aria-label="回到底部"></button
+      ><span id="branchNav" hidden><button id="branchPrev" aria-label="上一个分支">‹</button><button id="branches" title="切换对话分支" aria-label="切换对话分支" hidden></button><button id="branchNext" aria-label="下一个分支">›</button></span><button id="jump" hidden title="回到底部" aria-label="回到底部"></button
       ><button id="recent" aria-expanded="false" aria-controls="recentPanel" title="历史对话" aria-label="历史对话"></button
       ><button id="settings" title="扩展设置"></button
       ><button id="fresh" title="新建对话"></button>
@@ -783,6 +931,14 @@
       <label id="searchLabel"><input id="recentSearch" placeholder="搜索最近聊天" aria-label="搜索最近聊天" autocomplete="off"></label>
       <div id="recentResults"></div>
       <button id="recentMore" hidden>显示更多</button>
+      <button id="manageHistory">管理对话与归档</button>
+    </div>
+    <div id="branchList" role="dialog" aria-label="对话分支" hidden></div>
+    <div id="versionPanel" role="dialog" aria-label="版本管理" hidden>
+      <div class="versionHead"><strong>版本管理</strong><button id="closeVersions" aria-label="关闭版本管理">✕</button></div>
+      <div id="versionTabs"></div>
+      <div id="versionStatus" role="status"></div>
+      <div id="versionBody"></div>
     </div>
     <main>
       <div id="start">
@@ -796,6 +952,7 @@
       <div id="approvalHead"><span id="approvalKind"></span><span id="approvalLocation" class="ellipsis"></span></div>
       <div id="approvalQuestion"></div>
       <pre id="approvalCommand" dir="ltr"></pre>
+      <div id="restoreRows" hidden></div>
       <div id="approvalActions">
         <div id="approvalInfo" role="menu" aria-label="批准选项" hidden>
           <button id="menuOnce" role="menuitem">允许一次</button>
@@ -812,6 +969,20 @@
         </div>
       </div>
     </div>
+    <div id="restoreNotice" role="status" hidden><span id="restoreCount"></span><button id="undoRestore">撤销恢复 ↶</button></div>
+    <section id="reviewDock"  hidden aria-label="本轮文件修改">
+      <div class="reviewBar">
+        <button id="reviewToggle" aria-expanded="true" aria-controls="reviewRows"></button>
+        <button id="undoChanges" title="选择本轮要撤销的文件，保留对话">Undo</button>
+        <button id="keepChanges" title="保留已写入的修改并收起面板">Keep</button>
+        <button id="reviewAll" title="在 VS Code 中查看全部差异">Review</button>
+      </div>
+      <div id="reviewRows"></div>
+    </section>
+    <section id="rewrite" hidden>
+      <div class="reviewBar"><span>编辑历史提问 · 保留原附件</span><button id="cancelEdit">取消</button><button id="sendEdit">重新发送</button></div>
+      <textarea id="editText" rows="4" aria-label="编辑历史提问"></textarea>
+    </section>
     <div id="composer">
       <div id="addPanel" role="group" aria-label="添加文件和文件夹" hidden></div>
       <div id="context"></div>
@@ -831,11 +1002,11 @@
         <div id="permissions" role="menu" aria-label="如何批准 Codex 操作" hidden>
           <details id="scope"><summary>应如何批准 Codex 操作？<u>了解更多</u></summary>
             <div id="destination"></div>
-            读取、搜索和列目录无需确认。完全访问权限仅对当前远端对话有效，命令可以修改项目外的文件。新建或切换对话后恢复请求批准。
+            读取、搜索和列目录无需确认。审批模式按项目记住。完全访问权限可选本次对话或始终允许，命令可以修改项目外的文件。
           </details>
           <button id="allow-ask" role="menuitemradio"><span>请求批准<small>每次执行命令和写入前询问</small></span></button>
           <button id="allow-auto" role="menuitemradio"><span>帮我批准<small>仅自动批准 pwd、whoami、hostname 和常用 ls 命令</small></span></button>
-          <button id="allow-full" role="menuitemradio"><span>完全访问权限<small>当前对话可直接执行远端命令和写入文件</small></span></button>
+          <button id="allow-full" role="menuitemradio"><span>完全访问权限<small>直接执行命令和写入文件，可选择仅本次或始终允许</small></span></button>
           <button id="directRestore" role="menuitemcheckbox" aria-checked="false"><span>单击恢复检查点<small>此项目的回退和恢复跳过确认，仍检查文件冲突</small></span></button>
         </div>
         <button
@@ -890,6 +1061,37 @@
     </div>
     <script nonce="NONCE">
       /* MARKED_BUNDLE */
+      /* KATEX_BUNDLE */
+      // Tokenize before Markdown consumes backslashes, underscores and asterisks.
+      function formula(src, block) {
+        const prefix = block ? /^ {0,3}/.exec(src)[0] : ''
+        const input = src.slice(prefix.length)
+        const open = /^(\\\[|\\\(|\$\$|\$(?!\s))/.exec(input)?.[0]
+        if (!open) return
+        const display = open === '\\[' || open === '$$'
+        if (block && !display) return
+        const end = open === '\\[' ? '\\]' : open === '\\(' ? '\\)' : open
+        for (let i=open.length; i<input.length; i++) {
+          if (!display && input[i] === '\n') return
+          if (input.startsWith(end,i)) {
+            if (open === '$' && (/\s/.test(input[i-1]) || /\d/.test(input[i+1]))) return
+            const text = input.slice(open.length,i).trim()
+            if (!text) return
+            let raw = prefix + input.slice(0,i+end.length)
+            if (block) {
+              const suffix = /^[ \t]*(?:\n|$)/.exec(src.slice(raw.length))
+              if (!suffix) return
+              raw += suffix[0]
+            }
+            return {type:'formula',raw,text,display}
+          }
+          if (input[i] === '\\') i++
+        }
+      }
+      marked.use({extensions:[
+        {name:'formulaBlock',level:'block',start:s=>s.search(/^ {0,3}(?:\\\[|\$\$)/m),tokenizer:s=>formula(s,true)},
+        {name:'formulaInline',level:'inline',start:s=>s.search(/\\[\[(]|\$/),tokenizer:s=>formula(s,false)}
+      ]})
       const api = acquireVsCodeApi(),
         q = (s) => document.querySelector(s),
         box = q('#prompt'),
@@ -900,6 +1102,7 @@
         close: 'M5 5l14 14M19 5L5 19',
         hand: 'M7 12V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-7a1.5 1.5 0 0 1 3 0v8-5a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-12 5l-5-7q0-3 3-1l2 2Z',
         bolt: 'M13 2 4 14h7l-1 8 10-13h-7z',
+        fork: 'M6 8v8M6 12c9 0 12-1 12-4M3 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M15 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M3 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
         undo: 'M4 4v6h6M4 10a8 8 0 1 1 1 6',
         right: 'M9 5l7 7-7 7',
         check: 'M5 12l4 4L19 5',
@@ -976,6 +1179,16 @@
               blocks(child(t.type), t.tokens)
               break
             case 'br': case 'hr': child(t.type); break
+            case 'formula': {
+              const node = child('span')
+              node.className = t.display ? 'formula-block' : 'formula-inline'
+              try {
+                katex.render(t.text,node,{displayMode:t.display,trust:false,maxExpand:500,maxSize:20,throwOnError:true})
+              } catch {
+                node.textContent = t.raw
+              }
+              break
+            }
             case 'codespan': make('code', t.text, parent); break
             case 'code': {
               const section = child('section')
@@ -1028,7 +1241,7 @@
         el.replaceChildren()
         el.className = 'markdown'
         try {
-          blocks(el, marked.lexer(text, { gfm: true, breaks: true }))
+          blocks(el, marked.lexer(text, { extensions:marked.defaults.extensions, gfm: true, breaks: true }))
         } catch {
           el.className = ''
           el.textContent = text
@@ -1250,9 +1463,13 @@
         api.postMessage({ type: 'recent' })
       }
       historyButton.onclick = () => recentPanel.hidden ? openHistory() : closeHistory()
+      q('#manageHistory').onclick = () => {
+        closeHistory()
+        if (!busy) api.postMessage({type:'manageHistory'})
+      }
       function recentButton(row, list) {
         const b = make('button', '', list)
-        make('span', row.title, b).className = 'ellipsis'
+        make('span', (row.pinned ? '★ ' : '') + row.title, b).className = 'ellipsis'
         const minutes = Math.max(0, Math.floor((Date.now() - row.time) / 60000))
         const age = minutes < 1 ? '刚刚' : minutes < 60 ? minutes + ' 分钟前'
           : minutes < 1440 ? Math.floor(minutes / 60) + ' 小时前'
@@ -1368,9 +1585,56 @@
         q('#pictures').replaceChildren()
         q('#pictureError').textContent = ''
       }
+      let pasteId = 0
+      function resolvePaste({id,source}) {
+        const node = Array.from(box.childNodes).find(n=>n.pasteId === id)
+        if (!node) return
+        delete node.pasteId
+        clearTimeout(node.timeout)
+        const expand = () => {
+          const plain = document.createTextNode(node.snippet)
+          node.replaceWith(plain)
+          refresh()
+          return plain
+        }
+        if (!source) return void expand()
+        const label = source.path.split('/').pop() + ' (' + source.start + '-' + source.end + ')'
+        node.source = source
+        node.className = 'ref snippet'
+        // Inserting a chip under a stationary pointer can itself trigger pointerenter.
+        node.onpointermove = e => {
+          if (e.buttons || e.pointerType === 'touch' || (!e.movementX && !e.movementY)) return
+          if (!node.title) node.title = source.path + ' · 点击展开编辑\n' + node.snippet.slice(0,500)
+        }
+        node.onpointerleave = () => node.removeAttribute('title')
+        node.setAttribute('aria-label',label + '，点击展开编辑')
+        node.replaceChildren(icon('file'))
+        make('span',label,node)
+        node.onmousedown = e => e.preventDefault()
+        node.onclick = () => {
+          const plain = expand()
+          box.focus()
+          window.getSelection().collapse(plain,plain.length)
+          rememberCaret()
+        }
+      }
       box.onpaste = e => {
         const images = Array.from(e.clipboardData?.files || []).filter(f => f.type.startsWith('image/'))
-        if (!images.length) return
+        if (!images.length) {
+          const text = e.clipboardData?.getData?.('text/plain')
+          if (!text || text.length > 262144 || !text.replace(/\r?\n$/, '').includes('\n')) return
+          e.preventDefault()
+          rememberCaret()
+          const node = document.createElement('span')
+          node.contentEditable = 'false'
+          node.snippet = node.textContent = text
+          const id = node.pasteId = ++pasteId
+          insertNode(node)
+          inputChanged()
+          node.timeout = setTimeout(()=>resolvePaste({id}),1500)
+          api.postMessage({type:'pasteSource',id,text})
+          return
+        }
         e.preventDefault()
         const error = q('#pictureError')
         error.textContent = ''
@@ -1416,7 +1680,17 @@
         b.title = busy ? '停止生成' : '发送'
         b.replaceChildren(icon(busy ? 'stop' : 'send'))
         b.disabled = !busy && !ready()
-        if (busy) hidePermissions()
+        if (busy) {
+          hidePermissions()
+          closeBranches()
+        }
+        branches.disabled = busy
+        for (const id of ['#branchPrev','#branchNext']) q(id).disabled = busy || !q(id).targetBranch
+        q('#undoRestore').disabled = busy
+        q('#reviewDock').setAttribute('data-busy',String(busy))
+        q('#keepChanges').disabled = busy
+        q('#undoChanges').disabled = busy
+        q('#sendEdit').disabled = busy
         for (const id of ['recent', 'fresh', 'model', 'attach', 'permission', 'taskMode'])
           q('#' + id).disabled = busy
       }
@@ -1506,11 +1780,70 @@
       // Count each atomic reference as one character when locating @ queries.
       let savedRange = null
       function part(node, sending) {
+        if (node.snippet) return sending ? node.snippet : '\uFFFC'
         if (node.file) return sending ? '「' + node.file + '」' : '\uFFFC'
         return node.nodeName === 'BR' ? '' : node.textContent
       }
       function promptText(sending = false) {
         return Array.from(box.childNodes, node => part(node, sending)).join('')
+      }
+      const refSuffix = '\n\n引用远程路径（以 / 结尾的是文件夹，请按需列目录和读取）：'
+      function snippetRanges() {
+        const ranges = []
+        let offset = 0
+        for (const node of box.childNodes) {
+          const from = offset
+          offset += part(node,true).length
+          if (node.source) ranges.push({from,to:offset,...node.source})
+        }
+        return ranges
+      }
+      function renderQuestion(node,text,snippets=[]) {
+        node.prompt = text
+        const split = text.lastIndexOf(refSuffix)
+        let body = text, paths = []
+        if (split >= 0) {
+          try {
+            const parsed = JSON.parse(text.slice(split+refSuffix.length))
+            if (Array.isArray(parsed) && parsed.length && parsed.every(p=>typeof p==='string' && p)) {
+              paths = parsed
+              body = text.slice(0,split)
+            }
+          } catch {}
+        }
+        if (!paths.length && !snippets.length) {
+          node.textContent = text
+          return
+        }
+        const used = new Set()
+        function tag(path,range) {
+          const chip = make('span','',node)
+          chip.className = 'ref'
+          const name = path.replace(/\/$/, '').split('/').pop() || path
+          chip.append(icon(path.endsWith('/') ? 'folder' : 'file'))
+          make('span',name+(range ? ' ('+range.start+'-'+range.end+')' : ''),chip)
+          chip.title = range ? path+'\n'+body.slice(range.from,Math.min(range.to,range.from+500)) : path
+        }
+        function plain(value) {
+          let pos = 0
+          for (const match of value.matchAll(/「([^」]+)」/g)) {
+            if (!paths.includes(match[1])) continue
+            node.append(value.slice(pos,match.index))
+            tag(match[1])
+            used.add(match[1])
+            pos = match.index+match[0].length
+          }
+          node.append(value.slice(pos))
+        }
+        let pos = 0
+        for (const range of snippets) {
+          if (range.from < pos || range.to > body.length || range.to <= range.from) continue
+          plain(body.slice(pos,range.from))
+          tag(range.path,range)
+          pos = range.to
+        }
+        plain(body.slice(pos))
+        for (const path of paths) if (!used.has(path)) tag(path)
       }
       function rememberCaret() {
         const sel = window.getSelection()
@@ -1546,7 +1879,7 @@
             }
             pos = next
           }
-        } else range.collapse(false)
+        } else if (!node.snippet) range.collapse(false)
         range.deleteContents()
         range.insertNode(node)
         range.setStartAfter(node)
@@ -1887,6 +2220,380 @@
         if (!approvalMenu.contains(e.relatedTarget) && e.relatedTarget !== detailsButton)
           setDetails(false)
       }
+      let editingId, fileChecks
+      function stats(parent,row) {
+        if (row.large) return make('small','已略过行数统计',parent)
+        if (row.binary) return make('small','二进制',parent)
+        const counts = make('span','',parent)
+        counts.className = 'lineStats'
+        make('span','+' + row.added,counts)
+        make('span','−' + row.removed,counts)
+      }
+      let resolutions = [], mergeControls = [], validateApproval
+      function conflictPanel(parent,row,index,check) {
+        const area = make('div','',parent)
+        area.className = 'conflictPanel'
+        const reason = make('div',row.reason || '当前文件与快照不同',area)
+        reason.className = 'reason'
+        const bar = make('div','',area)
+        const keep = make('button','保留当前',bar)
+        const force = make('button',row.kind === 'D' ? '删除当前文件' : '恢复目标',bar)
+        const open = row.manual && make('button','手动合并',bar)
+        const save = row.manual && make('button','使用已保存结果',area)
+        const note = make('div','',area)
+        note.setAttribute('role','status')
+        function choose(value) {
+          resolutions[index] = value
+          for (const [button,key] of [[keep,'keep'],[force,'target'],[save,'manual']])
+            if (button) button.setAttribute('aria-pressed',String(key===value))
+          validateApproval()
+        }
+        keep.onclick = () => choose('keep')
+        force.onclick = () => choose('target')
+        if (open) {
+          save.hidden = true
+          function request(type) {
+            choose(null)
+            open.disabled = save.disabled = true
+            note.textContent = type === 'openMerge' ? '正在准备合并草稿…' : '正在读取结果…'
+            api.postMessage({type,id:approvalId,index})
+          }
+          open.onclick = () => request('openMerge')
+          save.onclick = () => request('sealMerge')
+          mergeControls[index] = data => {
+            open.disabled = save.disabled = false
+            save.hidden = data.state === 'error'
+            note.textContent = data.message
+            if (data.state === 'sealed') choose('manual')
+            validateApproval()
+          }
+        }
+        if (check) check.onchange = () => {
+          area.hidden = !check.checked
+          validateApproval()
+        }
+      }
+      function fileRows(parent, rows, id, selectable=false, root) {
+        parent.replaceChildren()
+        return rows.map((row,index)=>{
+          const line = make('div','',parent)
+          line.className = 'fileRow'
+          const check = selectable && make('input','',line)
+          if (check) {
+            check.type = 'checkbox'
+            check.checked = true
+            check.setAttribute('aria-label',row.path)
+          }
+          const b = make('button','',line)
+          const parts = row.path.split('/')
+          const name = parts.pop()
+          const kind = {M:'修改',A:'新增',D:'删除'}[row.kind]
+          b.title = kind + ' · ' + row.path + ' · 查看差异'
+          b.append(icon('file'))
+          make('span',name,b).className='ellipsis'
+          if (row.kind !== 'M') make('small',kind,b)
+          if (row.modeChanged) make('small','权限变化',b)
+          stats(b,row)
+          if (parts.length) make('small',parts.join('/'),b).className='ellipsis'
+          b.onclick = () => api.postMessage({type:'diff',id,index})
+          b.disabled = !!row.binary
+          if (parent === q('#reviewRows')) {
+            b.title = root ? root.replace(/\/$/,'') + '/' + row.path : row.path
+            const actions = make('span','',line)
+            actions.className = 'fileActions'
+            for (const [type, symbol, label] of [
+              ['undoFile','close','撤销此文件的修改'],
+              ['keepFile','check','保留此文件的修改'],
+            ]) {
+              const action = make('button','',actions)
+              action.append(icon(symbol))
+              action.title = label
+              action.setAttribute('aria-label',label + ' · ' + row.path)
+              action.onclick = () => {
+                if (!busy) api.postMessage({type,id,path:row.path})
+              }
+            }
+          }
+          if (row.conflict) {
+            make('small','冲突',line).className='error'
+            conflictPanel(parent,row,index,check)
+          } else if (row.merged) make('small','自动合并',line)
+          else if (row.unchanged) make('small','无需修改',line)
+          return check
+        })
+      }
+      function reviewPanel(data) {
+        q('#reviewDock').hidden = !data?.rows.length
+        if (!data?.rows.length) return
+        const toggle = q('#reviewToggle'), list = q('#reviewRows')
+        function expand(open) {
+          list.hidden = !open
+          toggle.setAttribute('aria-expanded', String(open))
+          toggle.textContent = (open ? '⌄  ' : '›  ') + data.rows.length + ' 个文件'
+        }
+        expand(true)
+        toggle.onclick = () => expand(list.hidden)
+        fileRows(list,data.rows,data.id,false,data.root)
+        q('#undoChanges').onclick = () => api.postMessage({type:'undoFiles',id:data.id})
+        q('#keepChanges').onclick = () => reviewPanel(null)
+        q('#reviewAll').onclick = () => api.postMessage({type:'diff',id:data.id,all:true})
+      }
+      function closeEdit() {
+        editingId = null
+        q('#rewrite').hidden = true
+        q('#editText').value = ''
+      }
+      q('#cancelEdit').onclick = closeEdit
+      q('#sendEdit').onclick = () => {
+        const text = q('#editText').value
+        if (editingId && !busy && text.trim())
+          api.postMessage({type:'editSend',id:editingId,text})
+      }
+      q('#editText').onkeydown = e => {
+        if (e.isComposing) return
+        if (e.key === 'Escape') closeEdit()
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) q('#sendEdit').onclick()
+      }
+      function forkButton(parent,id) {
+        const fork = make('button','新建分支',parent)
+        fork.title = '从这轮回答结束处继续提问，保留原分支'
+        fork.onclick = () => { if (!busy) api.postMessage({type:'forkAfter',id}) }
+        return fork
+      }
+      function turnTools(node,id) {
+        if (node.tools) return
+        const tools = node.tools = make('span','',node)
+        tools.className = 'turnTools'
+        const edit = make('button','编辑',tools)
+        edit.onclick = () => {
+          if (busy) return
+          editingId = id
+          q('#rewrite').hidden = false
+          q('#editText').value = node.prompt
+          q('#editText').focus()
+        }
+        const retry = make('button','重试',tools)
+        retry.title = '恢复本轮开始前的状态并重新生成'
+        retry.onclick = () => { if (!busy) api.postMessage({type:'retry',id}) }
+        forkButton(tools,id)
+        const recover = node.recoverButton = make('button','恢复文件',tools)
+        recover.title = '恢复到本轮结束时的文件内容，保留对话'
+        recover.onclick = () => { if (!busy) api.postMessage({type:'restoreFiles',id}) }
+        const review = node.reviewButton = make('button','查看修改',tools)
+        review.onclick = () => { if (!busy) api.postMessage({type:'reviewTurn',id}) }
+      }
+      /* TREE_VIEW */
+      const versionUI = versionPanel()
+      const branchList = q('#branchList'), branches = q('#branches')
+      branches.append(icon('fork'))
+      branches.onclick = () => {
+        if (busy) return
+        versionUI.close()
+        closeHistory()
+        branchList.hidden = !branchList.hidden
+        if (!branchList.hidden) {
+          const active = branchList.querySelector('.current')
+          const tree = branchList.querySelector('.tree')
+          if (tree && active) {
+            tree.scrollLeft = active.offsetLeft - (tree.clientWidth-active.offsetWidth)/2
+            tree.scrollTop = Math.max(0,active.offsetTop+active.offsetHeight-tree.clientHeight+12)
+          }
+        }
+      }
+      branchList.onkeydown = e => { if (e.key === 'Escape') closeBranches() }
+      document.addEventListener('click',e=>{
+        if (!branchList.hidden && !branchList.contains(e.target) && !branches.contains(e.target))
+          closeBranches()
+      })
+      function closeBranches() {
+        branchList.hidden = true
+      }
+      let pendingVariant
+      function versions(data) {
+        const switched = pendingVariant && data.branches.some(b=>b.current && b.id===pendingVariant.id)
+        const destination = switched && data.turns[pendingVariant.index]?.id
+        const rows = data.branches
+        branches.hidden = !rows.length
+        q('#branchPrev').hidden = q('#branchNext').hidden = rows.length<2
+        branches.title = '版本树 · 管理方案、保存节点、比较差异'
+        branches.replaceChildren(icon('fork'))
+        q('#branchNav').hidden = branches.hidden
+        branchList.replaceChildren()
+        closeBranches()
+        const ordered = [...rows].sort((a,b)=>((a.created ?? a.time)-(b.created ?? b.time)) || a.id.localeCompare(b.id))
+        const position = ordered.findIndex(b=>b.current)
+        const navigation = position < 0 || ordered.length < 2 ? null : {
+          index:position,total:ordered.length,
+          prev:ordered[position-1]?.id,next:ordered[position+1]?.id,
+        }
+        make('span',navigation ? (position+1)+'/'+ordered.length : String(rows.length),branches)
+        for (const [selector,label,target] of [
+          ['#branchPrev','上一个分支',navigation && ordered[position-1]],
+          ['#branchNext','下一个分支',navigation && ordered[position+1]],
+        ]) {
+          const button = q(selector)
+          button.targetBranch = target?.id
+          button.title = target ? label+' · '+target.label : label
+          button.disabled = busy || !target
+          button.onclick = () => {
+            if (!busy && target) api.postMessage({type:'branch',id:target.id})
+          }
+        }
+        const nodes = ordered.map((row,i)=>({row,number:i+1}))
+        const byId = new Map(nodes.map(n=>[n.row.id,n]))
+        // Split at the first unequal turn. A completed prefix is itself
+        // selectable, even when another branch continues beyond it.
+        function split(group,start) {
+          if (group.length===1) return {...group[0],children:[]}
+          let end = start
+          const key = (n,i)=>n.row.path?.[i]
+          while (key(group[0],end)!=null && group.every(n=>key(n,end)===key(group[0],end))) end++
+          const parts = new Map(), tips = []
+          for (const n of group) {
+            const id = key(n,end)
+            if (id==null) { tips.push(n); continue }
+            if (!parts.has(id)) parts.set(id,[])
+            parts.get(id).push(n)
+          }
+          const root = tips.length===1 && parts.size ? tips.shift() : {}
+          const children = tips.map(n=>({...n,children:[]}))
+          for (const part of parts.values()) children.push(split(part,end+1))
+          children.sort((a,b)=>(a.first??a.number)-(b.first??b.number))
+          return {...root,end,first:group[0].number,children}
+        }
+        const layout = []
+        let maxLane = 0
+        // Keep the most recent child on the main rail. Older siblings
+        // peel off to the right, freeing their lanes above their subtree.
+        function place(n,lane,parent) {
+          n.parent = parent
+          n.lane = lane
+          maxLane = Math.max(maxLane,lane)
+          layout.push(n)
+          n.children.forEach((child,i)=>place(child,lane+n.children.length-1-i,n))
+        }
+        if (nodes.length) place(split(nodes,0),0)
+        layout.reverse()
+        const tree = make('div','',branchList)
+        tree.className = 'tree'
+        const canvas = make('div','',tree)
+        canvas.className = 'canvas'
+        const spacing = Math.max(8,Math.min(16,110/Math.max(1,maxLane)))
+        const rail = Math.ceil(28+maxLane*spacing)
+        canvas.style.setProperty('--rail',rail+'px')
+        canvas.style.minWidth = (rail+146)+'px'
+        function draw(parent,tag,attrs) {
+          const el = document.createElementNS('http://www.w3.org/2000/svg',tag)
+          for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,value)
+          parent.append(el)
+          return el
+        }
+        const graph = draw(canvas,'svg',{'aria-hidden':'true'})
+        graph.style.width = rail+'px'
+        graph.style.height = layout.length*30+'px'
+        const colors = ['#329eed','#ed589f','#40c88b','#efac4c','#ab91ff','#3bcad3']
+        layout.forEach((n,i)=>{
+          n.x = 13+n.lane*spacing
+          n.y = 15+i*30
+          n.color = colors[n.lane%colors.length]
+        })
+        for (const {parent,x,y,color} of layout) {
+          if (!parent) continue
+          const d = x===parent.x ? 'M'+x+' '+y+' V'+parent.y :
+            'M'+x+' '+y+' V'+(parent.y-24)+' C'+x+' '+(parent.y-9)+' '+parent.x+' '+(parent.y-15)+' '+parent.x+' '+parent.y
+          draw(graph,'path',{d,stroke:color})
+        }
+        for (const {row,number,x,y,end,color} of layout) {
+          if (row?.current) draw(graph,'circle',{cx:x,cy:y,r:7.5,stroke:color})
+          draw(graph,'circle',{cx:x,cy:y,r:row?3.8:2.6,stroke:color,fill:color})
+          const b = make(row?'button':'div','',canvas)
+          if (!row) {
+            b.className = 'branchRow junction'
+            make('span',end ? '第 '+end+' 轮后分叉' : '对话起点',b)
+            continue
+          }
+          const title = '#' + number + '  ' + row.label
+          const detail = (row.count ?? 0)+' 轮'
+          b.setAttribute('aria-label',title+' '+detail+(row.current?' 当前':''))
+          if (row.current) make('span','当前',b).className='badge'
+          make('span',(row.star?'★ ':'')+row.label,b).className='caption ellipsis'
+          if (row.result && row.result!=='未验证') make('span',row.result,b).className='detail'
+          make('span',detail,b).className='detail'
+          make('span','#'+number,b).className='number'
+          b.className = row.current ? 'branchRow current' : 'branchRow'
+          b.disabled = row.current
+          b.onclick = () => {
+            closeBranches()
+            if (!busy && !row.current) api.postMessage({type:'branch',id:row.id})
+          }
+        }
+        if (rows.some(x=>x.pins?.length)) {
+          const pins = make('div','',branchList)
+          pins.id = 'branchPins'
+          for (const [i,row] of ordered.entries()) for (const pin of row.pins || []) {
+            const button = make('button','',pins)
+            make('span','◆ #'+(i+1)+' · '+pin.name,button).className='ellipsis'
+            button.title = row.label+' · 第 '+pin.count+' 轮 · '+pin.name
+            button.onclick = () => versionUI.open('方案',pin.name)
+          }
+        }
+        const bar = make('div','',branchList)
+        bar.id = 'branchActions'
+        for (const [title,tab] of [['管理方案','方案'],['比较版本','比较']]) {
+          const button = make('button',title,bar)
+          button.onclick = () => versionUI.open(tab)
+        }
+        const turns = new Map(data.turns.map(t=>[t.id,t]))
+        const answers = new Map()
+        for (const node of log.children) {
+          if (node.forkButton) node.forkButton.hidden = true
+          if (node.className === 'markdown' && turns.has(node.turnId)) answers.set(node.turnId,node)
+        }
+        for (const [id,node] of answers) {
+          const button = node.forkButton ||= forkButton(node,id)
+          button.className = 'forkAfter'
+          button.hidden = false
+        }
+        // A rewind can end at a shared prefix without a new question.
+        const fallback = navigation && !data.turns.some(t=>t.alternatives)
+          ? [...log.children].reverse().find(n=>n.reviewButton && turns.has(n.turnId)) : null
+        for (const node of log.children) {
+          const row = turns.get(node.turnId)
+          if (node.variants) node.variants.hidden = true
+          if (!node.reviewButton || !row) continue
+          const choice = node === fallback ? navigation : row.alternatives
+          if (choice) {
+            const bar = node.variants ||= make('span','',node)
+            if (destination === row.id) pendingVariant.node = node
+            bar.className = 'variants'
+            bar.hidden = false
+            bar.replaceChildren()
+            function arrow(symbol,label,id) {
+              const button = make('button',symbol,bar)
+              button.disabled = !id
+              const target = byId.get(id)?.row
+              button.title = target ? label+' · '+target.label : label
+              button.setAttribute('aria-label',button.title)
+              button.onclick = () => {
+                if (busy || !id) return
+                pendingVariant = {id,index:data.turns.indexOf(row)}
+                api.postMessage({type:'branch',id})
+              }
+            }
+            const kind = node === fallback ? '分支' : '方案'
+            if (node === fallback) make('span',kind,bar)
+            arrow('‹','上一个'+kind,choice.prev)
+            make('span',(choice.index+1)+'/'+choice.total,bar)
+            arrow('›','下一个'+kind,choice.next)
+          }
+          node.recoverButton.hidden = node.reviewButton.hidden = row.count === 0
+          if (row.count) {
+            node.reviewButton.replaceChildren()
+            make('span',row.count + ' 个文件',node.reviewButton)
+            stats(node.reviewButton,row)
+          }
+        }
+      }
       function showApproval(data) {
         closeHistory()
         closeAdd()
@@ -1895,9 +2602,21 @@
         approvalId = data.id
         const run = data.name === 'remote_run'
         const checkpoint = data.name === 'checkpoint'
-        q('#directOption').hidden = !checkpoint
+        q('#directOption').hidden = !checkpoint || data.direct === false
+        q('#restoreRows').hidden = !data.changes?.length
+        resolutions = []
+        mergeControls = []
+        const checks = fileRows(q('#restoreRows'),data.changes || [],data.id,data.selectable)
+        fileChecks = data.selectable ? checks : null
+        validateApproval = () => {
+          allowOnce.disabled = checks.length > 0 &&
+            ((fileChecks && !checks.some(c=>c.checked)) ||
+              data.changes.some((row,i)=>row.conflict && (!fileChecks || checks[i].checked) && !resolutions[i]))
+        }
+        if (fileChecks) for (const c of checks) if (!c.onchange) c.onchange = validateApproval
+        validateApproval()
         q('#rememberDirect').checked = false
-        q('#allowLabel').textContent = checkpoint ? (data.redo ? '恢复到此轮' : '确认回退') : '允许一次'
+        q('#allowLabel').textContent = checkpoint ? data.action || (data.redo ? '恢复到此轮' : '确认回退') : '允许一次'
         q('#denyLabel').textContent = checkpoint ? '取消' : '拒绝'
         q('#approvalKind').textContent = checkpoint ? '检查点' : run ? '终端' : '文件写入'
         q('#approvalKind').prepend(icon(checkpoint ? 'undo' : run ? 'terminal' : 'file'))
@@ -1922,8 +2641,8 @@
         approval.hidden = true
       }
       function decide(allow, similar = false) {
-        if (!approvalId) return
-        api.postMessage({type: 'approvalDecision', id: approvalId, allow, similar, direct: allow && !q('#directOption').hidden && q('#rememberDirect').checked})
+        if (!approvalId || (allow && allowOnce.disabled)) return
+        api.postMessage({type: 'approvalDecision', resolutions, id: approvalId, allow, similar, selected:fileChecks?.flatMap((c,i)=>c.checked?[i]:[]), direct: allow && !q('#directOption').hidden && q('#rememberDirect').checked})
         hideApproval()
         box.focus()
       }
@@ -1946,6 +2665,7 @@
         node.setAttribute('data-faded', String(faded))
         const question = node.className === 'user'
         if (!question && !(faded && node.className === 'markdown')) return
+        if (question && !faded) turnTools(node,id)
         const b = node.turnAction || (node.turnAction = make('button', '', node))
         b.className = question ? (faded ? 'checkpoint redo' : 'checkpoint') : 'redo'
         b.title = faded ? '恢复到此轮结束' : 'Restore Checkpoint'
@@ -1965,6 +2685,30 @@
         return true
       }
       window.addEventListener('message', ({ data: { type, text } }) => {
+        if (['treeData','treeHistory','treeError','treeComparison','treeBlocks','treeExcerpt'].includes(type))
+          return versionUI.receive(type,text)
+        if (['reset','replay','user','taggedUser','resubmitted','loading','approvalRequest'].includes(type)) versionUI.close()
+        if (type === 'pasteSource') return resolvePaste(text)
+        const snippets = type === 'taggedUser' || type === 'resubmitted' ? text.snippets : undefined
+        if (type === 'taggedUser') { type = 'user'; text = text.text }
+        const resent = type === 'resubmitted' ? text : null
+        if (resent) { type = 'user'; text = resent.text }
+        if (type === 'forkReady') {
+          closeEdit()
+          box.focus()
+          return
+        }
+        if (type === 'changes') return reviewPanel(text)
+        if (type === 'versions') return versions(text)
+        if (type === 'reset' || type === 'user' || type === 'loading') {
+          if (q('#undoRestore').hidden) q('#restoreNotice').hidden = true
+        }
+        if (type === 'reset' || type === 'user' || type === 'timeline' || type === 'replay') {
+          closeEdit()
+          reviewPanel(null)
+          closeBranches()
+          if (type === 'reset') q('#branchNav').hidden = branches.hidden = true
+        }
         if (type === 'timeline') {
           if (updateTimeline(text)) return
           type = 'replay'
@@ -1985,6 +2729,20 @@
         if (type === 'reset') showTask('')
         if (type === 'taskMode') return showTask(text, text === 'goal')
         if (type === 'openAddPanel') return openAddPanel()
+        if (type === 'mergeState') {
+          if (approvalId === text.id) mergeControls[text.index]?.(text)
+          return
+        }
+        if (type === 'restoreNotice') {
+          q('#restoreNotice').hidden = !text
+          if (text) {
+            q('#undoRestore').hidden = !!text.matched
+            q('#restoreCount').textContent = text.matched ? '此轮修改的文件已与目标一致' :
+              text.count ? '已恢复 ' + text.count + ' 个文件' : '已切换对话，未写入文件'
+            q('#undoRestore').onclick = () => { if (!busy) api.postMessage({type:'undoRestore',id:text.id}) }
+          }
+          return
+        }
         if (type === 'approvalRequest') return showApproval(text)
         if (type === 'approvalClosed' && text === approvalId) return hideApproval()
         if (type === 'reset' || type === 'idle') hideApproval()
@@ -2037,8 +2795,10 @@
             if (m.type === 'end') render(node, m.text)
             else if (m.type === 'tool') make('summary', m.text, node)
             else {
-              node.textContent = m.text
+              if (m.type === 'user') renderQuestion(node,m.text,m.snippets)
+              else node.textContent = m.text
               node.className = m.type
+              for (const url of m.images || []) make('img','',node).src = url
             }
             markTurn(node, m.checkpoint, !!m.faded)
           }
@@ -2049,6 +2809,8 @@
           q('#title').title = text
           q('#mark').title = text
           q('#destination').textContent = text
+        } else if (type === 'scanStats' && text) {
+          q('#mark').title = q('#title').title + '\n检查点 · ' + text.files + ' 个文件 · 复用 ' + text.reused + ' · 跳过 ' + text.skipped + ' · ' + text.ms + ' ms'
         } else if (type === 'model') label(...text.split(' · '))
         else if (type === 'file') {
           insertFile(text)
@@ -2075,16 +2837,20 @@
             if (!log.querySelector('.user'))
               q('#title').textContent = text.split('\n')[0]
             busy = true
-            box.replaceChildren()
-            savedRange = null
-            files.clear()
-            chips()
+            if (!resent) {
+              box.replaceChildren()
+              savedRange = null
+              files.clear()
+              chips()
+            }
             status('')
-            const message = make('article', text)
+            const message = make('article')
+            renderQuestion(message,text,snippets)
             latestQuestion = message
             message.className = 'user'
-            for (const pic of pictures) make('img', '', message).src = pic.url
-            clearPictures()
+            const urls = resent ? resent.images : [...pictures].map(pic=>pic.url)
+            for (const url of urls) make('img', '', message).src = url
+            if (!resent) clearPictures()
             started = Date.now()
             elapsed = make('div')
             elapsed.className = 'elapsed'
@@ -2127,6 +2893,10 @@
         }
         refresh()
         if (follow || type === 'user') main.scrollTop = main.scrollHeight
+        if (type === 'idle' || type === 'reset') {
+          pendingVariant?.node?.scrollIntoView({block:'center'})
+          pendingVariant = null
+        }
       })
       const jump = q('#jump')
       jump.append(icon('down'))
@@ -2157,12 +2927,13 @@
         if (ready())
           api.postMessage({
             type: 'ask',
+            snippets: snippetRanges(),
             images: [...pictures].map(pic => pic.url),
             taskMode: activeGoal ? '' : taskMode,
             text:
               promptText(true) +
               (files.size
-                ? '\n\n引用远程路径（以 / 结尾的是文件夹，请按需列目录和读取）：' + JSON.stringify([...files])
+                ? refSuffix + JSON.stringify([...files])
                 : ''),
           })
       }

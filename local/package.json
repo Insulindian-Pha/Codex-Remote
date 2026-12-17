@@ -3,7 +3,7 @@
   "displayName": "Codex Remote",
   "publisher": "local-dev",
   "description": "Local Codex chat for Remote SSH projects. Automatically uses the active SSH workspace.",
-  "version": "0.6.4",
+  "version": "0.9.3",
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -65,8 +65,27 @@
           "default": "node",
           "scope": "machine",
           "description": "本机 Node.js 可执行文件路径"
+        },
+        "remoteBridge.incrementalSnapshots": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "根据文件元数据复用未变化的快照，每 20 次扫描完整读取一次。时间戳精度较低或网络挂载的项目建议关闭。"
+        },
+        "remoteBridge.snapshotLimitMiB": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "scope": "machine",
+          "description": "每个远端项目创建快照时的对象容量上限（MiB）。0 表示不限。超出后停止保存新对象，已有记录不会被自动删除。恢复操作不受此限制。"
         }
       }
-    }
+    },
+    "commands": [
+      {
+        "command": "remoteBridge.manageCheckpoints",
+        "title": "Codex Remote: 管理检查点"
+      }
+    ]
   }
 }
