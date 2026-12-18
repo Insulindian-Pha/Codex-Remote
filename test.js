@@ -3,10 +3,11 @@ const fs = require('node:fs'),
   path = require('node:path'),
   assert = require('node:assert/strict')
 const base = fs.mkdtempSync('/tmp/worker-test-')
+const localMode = process.argv.includes('--local')
 const uri = (p) => ({
   with: ({ path }) => uri(path),
-  scheme: 'vscode-remote',
-  authority: 'ssh-remote+test',
+  scheme: localMode ? 'file' : 'vscode-remote',
+  authority: localMode ? '' : 'ssh-remote+test',
   fsPath: p,
   path: p,
   toString: () => p,
@@ -20,7 +21,7 @@ let wrongDir = false,
 const listener = () => ({ dispose() {} })
 const vscode = {
   FileType: { File: 1, Directory: 2, SymbolicLink: 64 },
-  env: { remoteName: 'ssh-remote' },
+  env: { remoteName: localMode ? undefined : 'ssh-remote' },
   Uri: {
     joinPath: (u, ...ps) => uri(path.join(u.fsPath, ...ps)),
     from: (obj) => uri(obj.path),
@@ -115,7 +116,7 @@ Module._load = function (name, ...args) {
   return name === 'vscode' ? vscode : load.call(this, name, ...args)
 }
 const { remote, host } = require('./local/remote')
-assert.equal(host(uri(base)), 'test')
+assert.equal(host(uri(base)), localMode ? '本机' : 'test')
 assert.equal(
   host({
     authority:

@@ -1,4 +1,5 @@
 'use strict'
+const projectUri = require('./workspace')
 const path = require('node:path').posix
 function parse(v, text) {
   if (typeof text !== 'string' || text.length > 256000)
@@ -9,16 +10,9 @@ function parse(v, text) {
     .map((s) => v.Uri.parse(s, true))
 }
 function project(v) {
-  const folders = v.workspace.workspaceFolders
-  const root = folders?.[0]?.uri
-  if (
-    !v.workspace.isTrusted ||
-    v.env.remoteName !== 'ssh-remote' ||
-    folders?.length !== 1 ||
-    root?.scheme !== 'vscode-remote'
-  )
-    throw Error('请先打开可信的 SSH 项目')
-  return root
+  const uri = projectUri(v)
+  if (!uri) throw Error('请打开一个受信任的本机或 Remote SSH 项目文件夹')
+  return uri
 }
 async function inspect(v, root, file) {
   if (
@@ -52,7 +46,7 @@ async function choices(v, query) {
   const { target, type } = await inspect(v, root, dir)
   if (type !== v.FileType.Directory) throw Error('请选择文件夹')
   const entries = await v.workspace.fs.readDirectory(target)
-  if (project(v).toString() !== root.toString()) throw Error('远程工作区已改变')
+  if (project(v).toString() !== root.toString()) throw Error('工作区已改变')
   return entries
     .filter(
       ([name, t]) =>
@@ -68,7 +62,7 @@ async function references(v, uris) {
   const files = new Set()
   for (const u of uris) {
     if (u.scheme !== root.scheme || u.authority !== root.authority)
-      throw Error('只能引用当前 SSH 主机中的项目文件')
+      throw Error('只能引用当前项目文件')
     const file = path.relative(root.path, u.path)
     if (
       !u.path.startsWith('/') ||
@@ -84,9 +78,9 @@ async function references(v, uris) {
   if (!files.size) throw Error('没有可引用的文件')
   if (
     !v.workspace.isTrusted ||
-    v.workspace.workspaceFolders?.[0]?.uri.toString() !== root.toString()
+    projectUri(v)?.toString() !== root.toString()
   )
-    throw Error('远程工作区已改变')
+    throw Error('工作区已改变')
   return [...files]
 }
 function install(v, ctx, chat) {

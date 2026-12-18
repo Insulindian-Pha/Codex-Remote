@@ -65,14 +65,15 @@ function inputFor(turn, edited) {
   const input = turn?.items.find(item=>item.type === 'userMessage')?.content
   if (!input) throw Error('无法读取原提问')
   const text = input.filter(c=>c.type === 'text').map(c=>c.text).join('\n')
-    .replace(/^Current remote editor: ".*"\n/,'')
+          .replace('\n\n引用远程路径（以 / 结尾的是文件夹，请按需列目录和读取）：', '\n\n引用项目路径（以 / 结尾的是文件夹，请按需列目录和读取）：')
+    .replace(/^Current (?:remote|workspace) editor: ".*"\n/,'')
   const images = input.filter(c=>c.type === 'image').map(c=>c.url)
   if (input.some(c=>!['text','image'].includes(c.type)) ||
       images.some(url=>typeof url !== 'string' || !url.startsWith('data:image/')))
     throw Error('原附件暂不可用，无法自动重发')
   if (edited !== undefined && (typeof edited !== 'string' || !edited.trim()))
     throw Error('请填写新的提问')
-  const refs = '\n\n引用远程路径（以 / 结尾的是文件夹，请按需列目录和读取）：'
+  const refs = '\n\n引用项目路径（以 / 结尾的是文件夹，请按需列目录和读取）：'
   const suffix = text.lastIndexOf(refs)
   if (edited && suffix >= 0 && !edited.includes(refs)) edited += text.slice(suffix)
   return {text:edited ?? text, images}

@@ -602,10 +602,17 @@
       #composer { margin-top: 8px; }
       main { min-width: 0; overflow-x: hidden; scroll-padding-bottom: 24px; }
       #history:not(:empty) { padding-bottom: 22px; }
+      .markdown, .user, #prompt {
+        font-size: 14px;
+        line-height: 1.5;
+      }
       .markdown { white-space: normal; }
+      .markdown pre { font-size: 14px; line-height: 1.5; }
+      .markdown code { font-size: 13px; }
+      .markdown section > div { font-size: 12px; }
       .markdown :is(h1,h2,h3,h4,h5,h6) {
         margin: 1em 0 .4em;
-        font-size: 1.08em;
+        font-size: 16px;
         line-height: 1.45;
       }
       .markdown h1 { font-size: 1.25em; }
@@ -630,6 +637,30 @@
       .table-scroll :is(th,td) + :is(th,td) { border-left: 1px solid var(--line); }
       .table-scroll .center { text-align: center; }
       .table-scroll .right { text-align: right; }
+      #usageToggle { flex: none; width: 26px; height: 28px; padding: 0; border-radius: 50%; color: var(--muted) }
+      #usageToggle:hover, #usageToggle[aria-expanded=true] { background: var(--soft); color: var(--fg) }
+      #usageToggle::before { content: ''; width: 15px; height: 15px; border-radius: 50%;
+        background: conic-gradient(currentColor var(--fill, 0%), var(--line) 0);
+        mask: radial-gradient(circle, transparent 5px, black 5.7px) }
+      #usage { position: absolute; inset-inline: -1px; bottom: calc(100% + 6px); z-index: 4;
+        background: var(--vscode-editorWidget-background, var(--vscode-editor-background, #222));
+        border: 1px solid var(--line); border-radius: 13px; padding: 10px 12px;
+        box-shadow: 0 4px 16px #0002; max-height: 46vh; overflow: auto;
+        font-size: 12px; line-height: 1.95; font-variant-numeric: tabular-nums; color: var(--muted) }
+      #usage .usageRow { display: flex; align-items: center; gap: 8px }
+      #usage .usageRow span { margin-left: auto }
+      #usage strong { color: var(--fg); font-weight: 500 }
+      #usageBar {
+        display: flex; align-items: stretch; justify-content: flex-start;
+        height: 5px; padding: 0; border: 0; margin: 5px 8px 9px;
+        border-radius: 3px; overflow: hidden; background: var(--line);
+      }
+      #usageBar i { flex: none; width: 0; height: 100%; }
+      #usage .usageRow i { width: 10px; height: 10px; border-radius: 2px }
+      .cachedPart { background: #aa84dc }
+      .freshPart { background: #56a6dd }
+      .outputPart { background: #da873a }
+      #usage .usageTotals { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 5px }
       body { padding: 0 10px 10px; }
       header { padding: 6px 5px; }
       #title { font-weight: 400; }
@@ -912,6 +943,13 @@
       .versionBlocks .minus { background:var(--vscode-diffEditor-removedTextBackground,#ef536028); }
       #branchActions { border-top:1px solid var(--line); padding-top:6px; justify-content:space-around; }
       #branchActions button { color:var(--vscode-textLink-foreground,#70b9ff); }
+      #questionPanel { flex:none; max-height:38vh; overflow:auto; border:1px solid var(--line); border-radius:12px; padding:10px; font-size:14px; overflow-wrap:anywhere }
+      .questionTop { display:flex; align-items:center; justify-content:space-between; gap:8px }
+      .questionTop input { flex:1; min-width:0; font:inherit; color:inherit; background:var(--soft); border:1px solid var(--line); padding:6px }
+      #questionPanel button { height:auto; min-height:28px; color:var(--vscode-textLink-foreground,#72baff) }
+      #questionPanel .answerOption { width:100%; margin:5px 0; padding:7px 10px; flex-direction:column; align-items:flex-start; text-align:left; background:var(--soft); white-space:normal }
+      #questionPanel .answerOption:hover { background:var(--vscode-list-hoverBackground,var(--soft)); outline:1px solid currentColor }
+      .answerOption small { color:var(--muted) }
       /* KATEX_STYLE */
       .markdown .formula-block { display:block; overflow-x:auto; padding:4px 0; margin:8px 0; }
       .markdown .formula-block .katex-display { margin:0; }
@@ -927,6 +965,9 @@
       ><button id="settings" title="扩展设置"></button
       ><button id="fresh" title="新建对话"></button>
     </header>
+    <button id="switchProject" hidden style="flex:none;justify-content:flex-start;width:100%;height:26px;color:var(--vscode-textLink-foreground)">
+      <span class="ellipsis" id="projectName"></span> ▾
+    </button>
     <div role="dialog" id="recentPanel" aria-label="最近聊天" hidden>
       <label id="searchLabel"><input id="recentSearch" placeholder="搜索最近聊天" aria-label="搜索最近聊天" autocomplete="off"></label>
       <div id="recentResults"></div>
@@ -983,7 +1024,20 @@
       <div class="reviewBar"><span>编辑历史提问 · 保留原附件</span><button id="cancelEdit">取消</button><button id="sendEdit">重新发送</button></div>
       <textarea id="editText" rows="4" aria-label="编辑历史提问"></textarea>
     </section>
+    <div id="questionPanel" role="region" aria-label="选择回答" hidden></div>
     <div id="composer">
+      <section id="usage" aria-label="上下文用量" hidden>
+        <strong>上下文用量</strong>
+        <div class="usageRow"><strong id="usageWindow"></strong><span id="usageCount"></span></div>
+        <div id="usageBar" aria-hidden="true"><i class="cachedPart"></i><i class="freshPart"></i><i class="outputPart"></i></div>
+        <div class="usageRow"><i class="cachedPart"></i>缓存输入<span id="usageCached"></span></div>
+        <div class="usageRow"><i class="freshPart"></i>未缓存输入<span id="usageFresh"></span></div>
+        <div class="usageRow"><i class="outputPart"></i>输出<span id="usageOutput"></span></div>
+        <div class="usageRow usageTotals"><strong>会话累计</strong><span id="usageTotal"></span></div>
+        <div class="usageRow">缓存命中率<span id="usageCache"></span></div>
+        <div class="usageRow">缓存输入 / 总输入<span id="usageInputs"></span></div>
+        <div class="usageRow">推理 / 总输出<span id="usageOutputs"></span></div>
+      </section>
       <div id="addPanel" role="group" aria-label="添加文件和文件夹" hidden></div>
       <div id="context"></div>
       <div id="pictures"></div>
@@ -1019,6 +1073,7 @@
           <i id="modelBolt" hidden aria-hidden="true"></i>
           <span class="ellipsis">默认模型</span>
         </button>
+        <button id="usageToggle" aria-expanded="false" aria-controls="usage" title="上下文用量"></button>
         <button id="action" title="发送" disabled></button>
         <div id="picker" role="dialog" aria-label="模型和推理强度" hidden>
           <div id="pending">正在读取模型…</div>
@@ -1234,6 +1289,39 @@
               else parent.append(t.text)
               break
             default: parent.append(t.text ?? t.raw)
+          }
+        }
+      }
+      function showQuestion(data) {
+        const panel = q('#questionPanel')
+        panel.replaceChildren()
+        panel.hidden = !data
+        if (!data) return
+        const reply = payload => api.postMessage({type:'answerQuestion',id:data.id,...payload})
+        const top = make('div','',panel)
+        top.className = 'questionTop'
+        make('strong',data.header || '选择回答',top)
+        const dismiss = make('button','×',top)
+        dismiss.title = data.native ? '跳过提问' : '收起选项'
+        dismiss.onclick = () => reply({dismiss:true})
+        make('div',data.question,panel)
+        data.options.forEach(({label,description},index) => {
+          const option = make('button','',panel)
+          option.className = 'answerOption'
+          option.title = '点击发送此回答'
+          make('span',label,option)
+          if (description) make('small',description,option)
+          option.onclick = () => reply({index})
+        })
+        if (data.custom) {
+          const row = make('div','',panel)
+          row.className = 'questionTop'
+          const input = make('input','',row)
+          input.placeholder = '填写其他回答'
+          const send = make('button','发送',row)
+          send.onclick = () => { if (input.value.trim()) reply({value:input.value}) }
+          input.onkeydown = e => {
+            if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send.click() }
           }
         }
       }
@@ -1738,11 +1826,11 @@
           try {
             text = JSON.parse(dt.getData('codeeditors') || '[]')
               .map((x) => x.resource)
-              .filter((u) => u?.scheme === 'vscode-remote')
+              .filter((u) => u?.scheme === 'vscode-remote' || u?.scheme === 'file')
               .map(
                 (u) =>
-                  'vscode-remote://' +
-                  u.authority +
+                  u.scheme + '://' +
+                  (u.authority || '') +
                   u.path.split('/').map(encodeURIComponent).join('/'),
               )
               .join('\n')
@@ -1787,7 +1875,7 @@
       function promptText(sending = false) {
         return Array.from(box.childNodes, node => part(node, sending)).join('')
       }
-      const refSuffix = '\n\n引用远程路径（以 / 结尾的是文件夹，请按需列目录和读取）：'
+      const refSuffix = '\n\n引用项目路径（以 / 结尾的是文件夹，请按需列目录和读取）：'
       function snippetRanges() {
         const ranges = []
         let offset = 0
@@ -1936,7 +2024,7 @@
         actions = []
         if (!token?.query) {
           make('div', '添加', addPanel)
-          addRow('file', '文件', '从远程工作区选择', () => chooseRef('file'))
+          addRow('file', '文件', '从工作区选择', () => chooseRef('file'))
           addRow('folder', '文件夹', '引用整个目录路径', () => chooseRef('folder'))
           addRow('mark', '当前文件', '引用正在编辑的文件', () => chooseRef('editor'))
           addRow('folder', '项目根目录', './', () => chooseRef('path', './'))
@@ -1944,7 +2032,7 @@
           addRow('plan', '计划模式', taskMode === 'plan' ? '关闭计划模式' : '开启计划模式', () => toggleTask('plan'))
           highlight(0)
         }
-        const caption = make('div', '正在读取远程目录…', addPanel)
+        const caption = make('div', '正在读取项目目录…', addPanel)
         const id = requestId
         const query = token?.query || ''
         searchTimer = setTimeout(() => api.postMessage({ type: 'suggest', query, id }), 110)
@@ -1953,7 +2041,7 @@
       function suggestions({id, items, error}) {
         if (id !== requestId || addPanel.hidden) return
         addPanel.caption.textContent = error || (items.length
-          ? '远程文件和文件夹 · 点击引用，按 → 进入文件夹'
+          ? '项目文件和文件夹 · 点击引用，按 → 进入文件夹'
           : '无匹配项，请输入相对路径')
         for (const path of items || []) {
           const folder = path.endsWith('/')
@@ -2623,7 +2711,7 @@
         q('#approvalLocation').textContent = data.location
         q('#approvalLocation').title = data.location
         q('#approvalQuestion').textContent = checkpoint ? data.question : (data.reason ? data.reason + ' ' : '') +
-          (run ? '是否允许以 SSH 用户的完整权限执行以下命令？' : '是否允许保存以下远程修改？')
+          (run ? '是否允许以 项目所在机器的当前用户的完整权限执行以下命令？' : '是否允许保存以下修改？')
         q('#approvalCommand').textContent = data.detail
         detailsButton.hidden = !run
         const scope = '仅限本次对话 · ' + (data.ruleLabel || '仅限完全相同的命令')
@@ -2684,7 +2772,52 @@
           if (node.turnId) markTurn(node, node.turnId, states.get(node.turnId))
         return true
       }
+      const usageToggle = q('#usageToggle')
+      usageToggle.onclick = () => {
+        const panel = q('#usage')
+        panel.hidden = !panel.hidden
+        usageToggle.setAttribute('aria-expanded', String(!panel.hidden))
+      }
+      function renderUsage(usage) {
+        const { last = {}, total = {}, modelContextWindow: limit } = usage || {}
+        const valid = n => Number.isFinite(n) && n >= 0
+        const count = n => valid(n) ? n.toLocaleString('en-US') : '—'
+        const percent = (n, d) => valid(n) && valid(d) && d > 0
+          ? Math.round(n / d * 1000) / 10 + '%' : '—'
+        const used = last.totalTokens
+        const fill = valid(used) && valid(limit) && limit > 0 ? Math.min(100, used / limit * 100) : 0
+        const label = usage ? '已用 ' + percent(used, limit) : '等待用量数据'
+        usageToggle.title = '上下文用量 · ' + label
+        usageToggle.setAttribute('aria-label', usageToggle.title)
+        usageToggle.style.setProperty('--fill', fill + '%')
+        q('#usageWindow').textContent = label
+        q('#usageCount').textContent = count(used) + ' / ' + count(limit) + ' Tokens'
+        const cached = last.cachedInputTokens
+        const fresh = valid(last.inputTokens) && valid(cached) ? last.inputTokens - cached : null
+        const parts = [cached, fresh, last.outputTokens]
+        const complete = parts.every(valid) && used > 0 && cached + fresh + last.outputTokens === used
+        for (const [index, name] of ['Cached','Fresh','Output'].entries()) {
+          q('#usage' + name).textContent = count(parts[index])
+          const width = complete ? fill * parts[index] / used : index === 0 ? fill : 0
+          q('#usageBar .' + ['cachedPart','freshPart','outputPart'][index]).style.width = width + '%'
+        }
+        q('#usageBar .cachedPart').style.backgroundColor = complete ? '' : 'var(--muted)'
+        q('#usageCache').textContent = percent(total.cachedInputTokens, total.inputTokens)
+        q('#usageTotal').textContent = count(total.totalTokens) + ' Tokens'
+        q('#usageInputs').textContent = count(total.cachedInputTokens) + ' / ' + count(total.inputTokens)
+        q('#usageOutputs').textContent = count(total.reasoningOutputTokens) + ' / ' + count(total.outputTokens)
+      }
+      renderUsage(null)
       window.addEventListener('message', ({ data: { type, text } }) => {
+        if (type === 'question') return showQuestion(text)
+        if (type === 'choiceSent') {
+          make('article',text).className = 'user'
+          main.scrollTop = main.scrollHeight
+          return
+        }
+        if (type === 'reset') showQuestion(null)
+        if (type === 'usage') return renderUsage(text)
+        if (type === 'reset') renderUsage(null)
         if (['treeData','treeHistory','treeError','treeComparison','treeBlocks','treeExcerpt'].includes(type))
           return versionUI.receive(type,text)
         if (['reset','replay','user','taggedUser','resubmitted','loading','approvalRequest'].includes(type)) versionUI.close()
@@ -2805,6 +2938,12 @@
           steps.clear()
           batch = null
           main.scrollTop = main.scrollHeight
+        } else if (type === 'projectPicker') {
+          const button = q('#switchProject')
+          button.hidden = !text
+          button.title = text ? '切换项目 · ' + text.location : ''
+          q('#projectName').textContent = text ? '项目 · ' + text.name : ''
+          button.onclick = () => api.postMessage({type:'switchProject'})
         } else if (type === 'host') {
           q('#title').title = text
           q('#mark').title = text

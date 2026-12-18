@@ -132,7 +132,18 @@ assert.deepEqual(messages.at(-1).text.rows.map(r => r.id), ['4', '3', '2', '1'])
   await chat.selectMode('full')
   send({type:'new'})
   assert.equal(chat.mode,'full')
-  v.workspace.workspaceFolders = [{uri:{...uri,toString:()=> 'another-project'}}]
+  const otherUri = {...uri, path:'/other', toString:()=> 'another-project'}
+  v.workspace.workspaceFolders = [{uri,name:'demo'},{uri:otherUri,name:'other'}]
+  change()
+  v.window.showQuickPick = async options => options[1]
+  await send({type:'switchProject'})
+  assert.equal(chat.mode,'ask')
+  assert.equal(chat.modeWorkspace,'another-project')
+  assert.equal(messages.filter(m=>m.type==='projectPicker').at(-1).text.name,'other')
+  v.window.showQuickPick = async options => options[0]
+  await send({type:'switchProject'})
+  assert.equal(chat.mode,'full')
+  v.workspace.workspaceFolders = [{uri:otherUri}]
   change()
   assert.equal(chat.mode,'ask')
   v.workspace.workspaceFolders = [{uri}]
@@ -186,6 +197,22 @@ assert.deepEqual(messages.at(-1).text.rows.map(r => r.id), ['4', '3', '2', '1'])
   await assert.rejects(stopped, /用户拒绝|已取消/)
   assert.equal(chat.pendingApproval, null)
   assert.equal(chat.commandRules.size, 0)
+  const sent = []
+  const session = chat.session = {turn:'turn1',threadId:'thread1',client:{request:async (...args)=>sent.push(args)}}
+  chat.offerChoices(session,'是否影响独立任务？\n- 只改 MGDP\n- 两者都改')
+  const id = chat.question.data.id
+  await send({type:'answerQuestion',id,index:0})
+  await send({type:'answerQuestion',id,index:1})
+  assert.equal(sent.length,1)
+  assert.equal(sent[0][0],'turn/steer')
+  assert.equal(sent[0][1].input[0].text,'只改 MGDP')
+  assert.equal(sent[0][1].expectedTurnId,'turn1')
+  chat.offerChoices(session,'工作总结\n- 修改代码\n- 测试')
+  assert.equal(chat.question,null)
+  chat.question = {s:session,turn:session.turn,data:{id:'native',options:[{label:'选择 A'}]},resolve:value=>sent.push(value)}
+  await send({type:'answerQuestion',id:'native',index:0})
+  assert.equal(sent[1],'选择 A')
+  assert.equal(sent.length,2)
   console.log(
     'Approval confirmation, session resets and project history passed',
   )

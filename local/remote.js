@@ -1,4 +1,5 @@
 'use strict'
+const projectUri = require('./workspace')
 const v = require('vscode'),
   path = require('node:path').posix
 const { randomUUID } = require('node:crypto')
@@ -8,19 +9,12 @@ const jobs = new Map(),
   limit = 524288
 const fs = v.workspace.fs
 function root() {
-  const folders = v.workspace.workspaceFolders,
-    u = folders?.[0]?.uri
-  if (
-    !v.workspace.isTrusted ||
-    v.env.remoteName !== 'ssh-remote' ||
-    folders?.length !== 1 ||
-    u.scheme !== 'vscode-remote' ||
-    !u.authority.startsWith('ssh-remote+')
-  )
-    throw Error('请在受信任的 Remote SSH 窗口打开一个文件夹')
-  return u
+  const uri = projectUri(v)
+  if (!uri) throw Error('请打开一个受信任的本机或 Remote SSH 项目文件夹')
+  return uri
 }
 function host(u) {
+  if (u.scheme === 'file') return '本机'
   const raw = u.authority.slice('ssh-remote+'.length)
   if (/^(?:[0-9a-f]{2})+$/i.test(raw)) {
     try {
@@ -110,14 +104,14 @@ function run(base, command, id, progress, internal = false) {
       () =>
         finish(
           Error(
-            '远端 Bash 启动超过 15 秒，未放行命令。请检查 .bashrc 和 /tmp 权限。',
+            ' Bash 启动超过 15 秒，未放行命令。请检查 .bashrc 和 /tmp 权限。',
           ),
         ),
       15000,
     )
     const close = v.window.onDidCloseTerminal((t) => {
       if (t === terminal)
-        finish(Error('远端 Bash 提前关闭，请检查启动脚本和 /tmp 权限'))
+        finish(Error(' Bash 提前关闭，请检查启动脚本和 /tmp 权限'))
     })
     function finish(err, code) {
       if (done) return
@@ -148,13 +142,13 @@ function run(base, command, id, progress, internal = false) {
         if (done) return
         if (ready) {
           if (ready !== nonce)
-            throw Error('远端终端目录或身份不匹配，未执行命令')
+            throw Error('终端目录或身份不匹配，未执行命令')
           if (root().toString() !== base.toString()) throw Error('项目已切换')
           clearTimeout(timer)
           timer = setTimeout(
             () =>
               finish(
-                Error('远程命令执行超过 120 秒，已请求停止。请核对远端结果。'),
+                Error('命令执行超过 120 秒，已请求停止。请核对执行结果。'),
               ),
             120000,
           )
@@ -174,7 +168,7 @@ function run(base, command, id, progress, internal = false) {
         }
         if (status !== undefined) {
           if (!/^\d{1,3}$/.test(status) || data === undefined)
-            throw Error('远端命令结果不完整')
+            throw Error('命令结果不完整')
           return finish(null, Number(status))
         }
       }
@@ -254,7 +248,7 @@ async function perform({
         cancelled
           ? '已取消'
           : root().toString() !== workspace
-            ? '远程工作区已切换'
+            ? '工作区已切换'
             : Date.now() >= expiry
               ? '审批超时'
               : '用户拒绝',
@@ -272,7 +266,7 @@ async function perform({
     if (/[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]/.test(command))
       throw Error('命令包含不支持的控制字符')
     if (mode !== 'full' && !(mode === 'auto' && inspectCommands.has(command)))
-      await confirm('执行远程命令？此命令具有 SSH 用户的完整权限', command)
+      await confirm(uri.scheme === 'file' ? '以本机当前用户的完整权限执行命令？' : '执行远程命令？此命令具有 SSH 用户的完整权限', command)
     if (cancelled || root().toString() !== workspace)
       throw Error('执行已取消或项目已切换')
     return run(base, command, id, progress)
@@ -281,7 +275,7 @@ async function perform({
     if (typeof a.query !== 'string' || !a.query.trim())
       throw Error('请输入关键词')
     const files = await v.workspace.findFiles(
-      '**/*',
+      v.workspace.workspaceFolders.length > 1 ? new v.RelativePattern(uri, '**/*') : '**/*',
       '**/{.git,node_modules,dist,.venv,build}/**',
       1501,
     )
@@ -353,7 +347,7 @@ async function perform({
         '审核 · ' + a.path,
       )
       await confirm(
-        '保存远程修改？',
+        '保存修改？',
         a.path + '  (' + old.length + ' → ' + a.content.length + ')',
       )
     }
@@ -413,7 +407,7 @@ exports.remote = async (key, req) => {
 // Only the extension can invoke this fixed helper. No model-provided commands.
 exports.snapshot = async (workspace, op = 'capture', steps = []) => {
   const base = root()
-  if (base.toString() !== workspace) throw Error('远程工作区已切换')
+  if (base.toString() !== workspace) throw Error('工作区已切换')
   const source = require('node:fs').readFileSync(require('node:path').join(__dirname, 'snapshot.py'), 'utf8')
   const payload = JSON.stringify([op, steps])
   if (!/^[a-z0-9",\[\]]+$/.test(payload) || payload.length > 50000)
@@ -423,7 +417,7 @@ exports.snapshot = async (workspace, op = 'capture', steps = []) => {
     const cmd = "/usr/bin/python3 -I -S - '" + payload + "' <<'CB_SNAPSHOT'\n" + source + "\nCB_SNAPSHOT"
     const { code, output, truncated } = await run(base, cmd, id, () => {}, true)
     if (truncated) throw Error('检查点输出超过 16 MiB，无法读取。请缩小工作区或分段恢复。')
-    if (code) throw Error(output.slice(-300) || '远端快照程序失败')
+    if (code) throw Error(output.slice(-300) || '快照程序失败')
     const data = JSON.parse(output.trim().split('\n').pop())
     if (data.error) throw Error(data.error)
     return data.result
@@ -435,7 +429,7 @@ exports.snapshot = async (workspace, op = 'capture', steps = []) => {
 exports.reviewDiff = async (workspace, item, title, pinned) => {
   if (item.binary) throw Error('无法预览二进制文件')
   const data = await exports.snapshot(workspace, 'diff', item.blobs)
-  if (root().toString() !== workspace) throw Error('远端项目已切换')
+  if (root().toString() !== workspace) throw Error('项目已切换')
   const uris = data.map(encoded => {
     const uri = v.Uri.from({scheme:'bridge-review', path:'/' + randomUUID() + '/' + path.basename(item.path)})
     previews.set(uri.toString(), Buffer.from(encoded,'base64').toString('utf8'))

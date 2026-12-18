@@ -72,7 +72,8 @@ function transcript(turns) {
           .filter((c) => c.type === 'text')
           .map((c) => c.text)
           .join('\n')
-          .replace(/^Current remote editor: ".*"\n/, '')
+          .replace('\n\n引用远程路径（以 / 结尾的是文件夹，请按需列目录和读取）：', '\n\n引用项目路径（以 / 结尾的是文件夹，请按需列目录和读取）：')
+          .replace(/^Current (?:remote|workspace) editor: ".*"\n/, '')
         if (text) out.push({ type: 'user', text })
       } else if (['agentMessage', 'plan'].includes(item.type) && item.text)
         out.push({ type: 'end', text: item.text })
@@ -93,7 +94,7 @@ function transcript(turns) {
 function overview(turn) {
   const items = turn.items || []
   const prompts = transcript([{items:items.filter(x=>x.type==='userMessage')}])
-  const question = prompts.map(x=>x.text.split('\n\n引用远程路径（以 / 结尾的是文件夹，请按需列目录和读取）：')[0]).join(' ')
+  const question = prompts.map(x=>x.text.split('\n\n引用项目路径（以 / 结尾的是文件夹，请按需列目录和读取）：')[0]).join(' ')
   const final = items.findLast(x=>x.type==='agentMessage' && x.phase==='final_answer')
   const answer = final || (turn.status==='completed' && items.findLast(x=>
     x.type==='plan' || (x.type==='agentMessage' && !x.phase)))

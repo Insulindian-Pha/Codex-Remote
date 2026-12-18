@@ -1,4 +1,5 @@
 'use strict'
+const projectUri = require('./workspace')
 const v = require('vscode'),
   path = require('node:path'),
   os = require('node:os'),
@@ -33,7 +34,7 @@ class Chat {
     try {
       const {workspace} = await remote('info')
       const current = () => !this.busy && !this.switching &&
-        workspace === v.workspace.workspaceFolders?.[0]?.uri.toString()
+        workspace === projectUri(v)?.toString()
       await this.history.manage(v.window,this.rows(workspace),current)
       if (current()) this.showHome()
     } catch (e) {
@@ -45,7 +46,7 @@ class Chat {
     return s?.redo && !s.points.length ? 'empty:' + s.redo.source : s?.threadId
   }
   showHome(all = false) {
-    const workspace = v.workspace.workspaceFolders?.[0]?.uri.toString()
+    const workspace = projectUri(v)?.toString()
     const rows = this.rows(workspace).filter(row=>!row.archived)
     this.post(all ? 'historyList' : 'recents', {
       current: this.currentHistoryId(),
@@ -56,8 +57,7 @@ class Chat {
     })
   }
   restoreMode() {
-    const folders = v.workspace.workspaceFolders
-    const workspace = folders?.length === 1 ? folders[0].uri.toString() : null
+    const workspace = projectUri(v)?.toString()
     const saved = workspace && this.state.get('approvalMode.v1.' + workspace)
     this.mode = saved === 'auto' || saved === 'full' ? saved : 'ask'
     this.modeWorkspace = workspace
@@ -70,14 +70,14 @@ class Chat {
     let persist = true
     if (mode === 'full') {
       const result = await v.window.showWarningMessage(
-        '允许完全访问此远端项目？',
+        '允许完全访问此项目？',
         {
           modal: true,
           detail:
-            host(v.workspace.workspaceFolders[0].uri) +
+            host(projectUri(v)) +
             ' · ' +
             info.rootPath +
-            '\n\n命令和写入将不再逐次确认。命令能以 SSH 用户权限访问网络、修改或删除项目以外的远端文件。选择“始终允许此项目”后，重新打开此项目和切换对话时也会自动放行。',
+            '\n\n命令和写入将不再逐次确认。命令能以项目所在机器的当前用户权限访问网络、修改或删除项目以外的文件。选择“始终允许此项目”后，重新打开此项目和切换对话时也会自动放行。',
         },
         '允许本次对话',
         '始终允许此项目',
@@ -140,7 +140,7 @@ class Chat {
     const rows = this.rows(info.workspace)
     if (!rows.length)
       return v.window.showInformationMessage(
-        '此 SSH 项目还没有历史对话。旧版临时会话不会出现在这里。',
+        '此项目还没有历史对话。旧版临时会话不会出现在这里。',
       )
     const choice = rows.find(row => row.id === id)
     if (!choice || this.busy || choice.id === this.currentHistoryId()) return
@@ -185,6 +185,7 @@ class Chat {
     w.options = { enableScripts: true, localResourceRoots: [] }
     w.onDidReceiveMessage(async (m) => {
       if (this.view !== view) return
+      if (m.type === 'answerQuestion') return this.answerQuestion(m)
       if (m.type === 'pasteSource') {
         let source
         try { source = require('./paste')(v,m.text) } catch {}
@@ -218,9 +219,12 @@ class Chat {
         } catch (e) { this.post('error', e.message) }
         return
       }
+      if (m.type === 'switchProject') return this.switchProject()
       if (m.type === 'ready') {
+        if (this.question) this.post('question',this.question.data)
+        this.post('usage', this.session?.usage)
         if (this.pendingApproval) this.post('approvalRequest', this.pendingApproval.data)
-        this.post('directRestore', this.directRestore(v.workspace.workspaceFolders?.[0]?.uri.toString()))
+        this.post('directRestore', this.directRestore(projectUri(v)?.toString()))
         this.loaded = true
         this.showHost()
         this.showHome()
@@ -288,6 +292,7 @@ class Chat {
         }
       }
       if (m.type === 'stop') {
+        this.clearQuestion()
         this.finishApproval(this.pendingApproval?.data.id)
         const s = this.session
         if (s?.turn) {
@@ -325,9 +330,9 @@ class Chat {
       )
   }
   async attach(kind = 'file', relative) {
-    const u = v.workspace.workspaceFolders?.[0]?.uri
-    if (!u || u.scheme !== 'vscode-remote' || !v.workspace.isTrusted)
-      throw Error('请先打开可信的 SSH 项目')
+    const u = projectUri(v)
+    if (!projectUri(v))
+      throw Error('请先打开可信的本机或 SSH 项目')
     if (kind === 'editor') {
       const uri = v.window.activeTextEditor?.document.uri
       if (!uri) throw Error('请先打开项目中的文件')
@@ -382,12 +387,8 @@ class Chat {
     this.flushFiles()
   }
   async pickModel() {
-    if (
-      !v.workspace.isTrusted ||
-      v.env.remoteName !== 'ssh-remote' ||
-      v.workspace.workspaceFolders?.length !== 1
-    )
-      return this.post('error', '请先打开可信的 SSH 项目')
+    if (!projectUri(v))
+      return this.post('error', '请先打开可信的本机或 SSH 项目')
     this.busy = true
     this.post('loading', '正在读取模型…')
     let s = this.session
@@ -433,19 +434,100 @@ class Chat {
       }
     }
   }
+  clearQuestion(value) {
+    const pending = this.question
+    this.question = null
+    if (pending) {
+      this.post('question', null)
+      pending.resolve?.(value)
+    }
+  }
+  offerChoices(s, text) {
+    if (this.question?.resolve || !s.turn || s.cancelled) return
+    const lines = text.trim().split(/\r?\n/).filter(line => line.trim())
+    const labels = []
+    while (lines.length) {
+      const match = lines.at(-1).match(/^\s*(?:[-*+]|\d+[.)、]|[A-F][.)、])\s+(.{1,240})$/)
+      if (!match) break
+      labels.unshift(match[1].replace(/\*\*|`/g,'').trim())
+      lines.pop()
+    }
+    const prompt = lines.at(-1)
+    if (!prompt || !/[？?]/.test(prompt) || labels.length < 2 || labels.length > 6 ||
+        text.includes('```') || labels.some(x=>!x)) return
+    const data = {id:randomUUID(), question:prompt, options:labels.map(label=>({label}))}
+    this.question = {s, turn:s.turn, data}
+    this.post('question',data)
+  }
+  async answerQuestion(m) {
+    const pending = this.question
+    if (!pending || pending.data.id !== m.id || pending.s !== this.session) return
+    const {data,s,turn,resolve} = pending
+    if (m.dismiss) return this.clearQuestion()
+    const value = Number.isInteger(m.index) ? data.options[m.index]?.label :
+      data.custom && typeof m.value === 'string' ? m.value.trim() : ''
+    if (!value || s.cancelled || (s.turn && turn !== s.turn)) return
+    if (resolve) {
+      this.post('choiceSent',value)
+      return this.clearQuestion(value)
+    }
+    if (this.pendingApproval || this.switching || (!s.turn && this.busy))
+      return v.window.showInformationMessage('请先等待当前操作结束，再选择回答。')
+    this.clearQuestion()
+    if (!s.turn) return this.ask(value, '', [], true)
+    try {
+      await s.client.request('turn/steer', {
+        threadId:s.threadId, expectedTurnId:turn,
+        input:[{type:'text',text:value,text_elements:[]}],
+      })
+      if (this.session === s) this.post('choiceSent',value)
+    } catch (e) {
+      if (this.session !== s || s.cancelled || this.question || (s.turn && s.turn !== turn)) return
+      this.question = pending
+      this.post('question',data)
+      v.window.showWarningMessage('回答未发送，请在本轮结束后重试。' + e.message)
+    }
+  }
+  resetProject() {
+    this.pendingFiles?.clear()
+    this.close()
+    this.post('reset', '')
+    this.showHost()
+    this.post('directRestore', this.directRestore(projectUri(v)?.toString()))
+  }
+  async switchProject() {
+    const locked = () => this.busy || this.switching || this.session?.goalActive || this.pendingApproval
+    if (locked()) return v.window.showWarningMessage('请先结束当前操作并暂停自动目标。')
+    const current = projectUri(v)?.toString()
+    const options = projectUri.folders(v).map(({uri,name}) => ({
+      label: name, description: host(uri) + ' · ' + uri.path, key: uri.toString(),
+    }))
+    if (options.length < 2) return v.window.showInformationMessage('当前工作区没有其他可切换项目。')
+    const choice = await v.window.showQuickPick(options, {
+      placeHolder: '切换项目将关闭当前对话并清空草稿，可从原项目历史恢复对话',
+      matchOnDescription: true,
+    })
+    if (!choice || choice.key === current || locked() || projectUri(v)?.toString() !== current) return
+    if (projectUri.select(v, choice.key)) this.resetProject()
+  }
   showHost() {
-    const u = v.workspace.workspaceFolders?.[0]?.uri
+    const u = projectUri(v)
+    const folders = projectUri.folders(v)
+    this.post('projectPicker', folders.length > 1 && u
+      ? {name: folders.find(f => f.uri.toString() === u.toString()).name, location: host(u) + ' · ' + u.path}
+      : null)
     this.post(
       'host',
-      u?.authority.startsWith('ssh-remote+')
+      projectUri(v)
         ? host(u) + ' · ' + u.path
-        : '等待 Remote SSH',
+        : '请打开本机或 SSH 文件夹',
     )
   }
   post(type, text) {
     this.view?.webview.postMessage({ type, text })
   }
   close() {
+    this.clearQuestion()
     this.clearRestore()
     this.finishApproval(this.pendingApproval?.data.id)
     this.pendingAddPanel = false
@@ -459,6 +541,7 @@ class Chat {
     }
     const s = this.session
     this.session = null
+    this.post('usage', null)
     this.comparison = this.treeRequest = null
     this.review = null
     if (s) {
@@ -519,6 +602,7 @@ class Chat {
       if (this.session !== s) return
       if (previous) {
         this.session = next
+        this.post('usage', next.usage)
         next = null
         this.disposeSession(s)
         const current = this.session
@@ -704,6 +788,7 @@ class Chat {
       if (applied.retained) next.extras.push({index:length,pair:applied.retained})
       if (this.session !== s) return
       this.session = next
+      this.post('usage', next.usage)
       next = null
       this.disposeSession(s)
       this.restoreMode()
@@ -748,14 +833,15 @@ class Chat {
   }
   async init(s, staging) {
     const info = await remote('info')
-    const uri = v.workspace.workspaceFolders[0].uri
+    const uri = projectUri(v)
     if (
       this.session !== (staging || s) ||
-      uri.scheme !== 'vscode-remote' ||
+      !projectUri(v) ||
+      info.workspace !== uri.toString() ||
       info.rootPath !== uri.path ||
       (s.workspace && s.workspace !== info.workspace)
     )
-      throw Error('远程工作区不匹配')
+      throw Error('工作区不匹配')
     s.workspace = info.workspace
     s.rootPath = info.rootPath
     const cfg = v.workspace.getConfiguration('remoteBridge')
@@ -788,11 +874,20 @@ class Chat {
     }
     const cwd = path.join(s.dir, 'empty')
     fs.mkdirSync(cwd)
+    const pendingUsage = new Map()
     const c = (s.client = new Client(
       bin,
       node,
       cwd,
       (method, p) => {
+        if (method === 'thread/tokenUsage/updated') {
+          if (!s.threadId) pendingUsage.set(p.threadId, p.tokenUsage)
+          else if (s.threadId === p.threadId) {
+            s.usage = p.tokenUsage
+            if (this.session === s) this.post('usage', s.usage)
+          }
+          return
+        }
         if (this.session !== s) return
         if (method === 'exit') {
           this.post('error', p.message)
@@ -804,10 +899,14 @@ class Chat {
         if (method === 'item/plan/delta') this.post('delta', p.delta)
         if (method === 'item/agentMessage/delta') this.post('delta', p.delta)
         if (method === 'item/completed' && ['agentMessage', 'plan'].includes(p.item?.type))
-          this.post('end', p.item.text)
+          {
+            this.post('end', p.item.text)
+            if (p.item.type === 'agentMessage') this.offerChoices(s,p.item.text || '')
+          }
         if (method === 'bridge/error') this.post('error', p.message)
         if (method === 'error') this.post('error', p.error?.message)
         if (method === 'turn/started') {
+          this.clearQuestion()
           s.cancelled = false
           s.turn = p.turn.id
           if (!this.busy) {
@@ -816,6 +915,7 @@ class Chat {
           }
         }
         if (method === 'turn/completed') {
+          if (this.question?.resolve || s.cancelled) this.clearQuestion()
           this.finishApproval(this.pendingApproval?.data.id)
           s.turn = null
           if (p.turn.error) this.post('error', p.turn.error.message)
@@ -836,21 +936,27 @@ class Chat {
         const prompt = question.question
         const title = question.header
         let value
-        if (question.options?.length) {
-          const choices = question.options.map(({ label, description }) => ({ label, description }))
-          if (question.isOther) choices.push({ label: '其他…', custom: true })
-          const pick = await v.window.showQuickPick(choices, { title, placeHolder: prompt })
-          if (!pick || !current()) break
-          if (!pick.custom) value = pick.label
+        this.clearQuestion()
+        if (question.isSecret) {
+          value = await v.window.showInputBox({ title, prompt, password:true })
+        } else {
+          const options = question.options || []
+          const data = {id:randomUUID(),native:true,header:title,question:prompt,options,
+            custom:!options.length || question.isOther}
+          value = await new Promise(resolve => {
+            this.question = {s,turn:turnId,data,resolve}
+            this.post('question',data)
+          })
         }
-        if (value === undefined)
-          value = await v.window.showInputBox({ title, prompt, password: question.isSecret })
         if (!current() || value === undefined) break
         answers[question.id] = { answers: [value] }
       }
       return answers
     }
-    s.threadId = await c.start(s.resumeId, s.forkThrough)
+    s.threadId = await c.start(s.resumeId, s.forkThrough, uri)
+    s.usage = pendingUsage.get(s.threadId)
+    pendingUsage.clear()
+    if (this.session === s) this.post('usage', s.usage)
     this.checkpoints.load(s)
     if (s.resumeId) {
       const result = await c.request('thread/goal/get', { threadId: s.threadId })
@@ -895,7 +1001,7 @@ class Chat {
       )
       const r = await call({
         name: 'remote_run',
-        args: { command: 'hostname && whoami && pwd && conda env list' },
+        args: { command: 'hostname && whoami && pwd && { if command -v conda >/dev/null; then conda env list; fi; }' },
         id,
         workspace,
       })
@@ -923,14 +1029,11 @@ class Chat {
         images.reduce((sum, url) => sum + url.length, 0) > 16 * 1024 ** 2 + 256)
       return this.post('error', '图片格式或大小不符合要求')
     if (!text.trim() && images.length) text = images.length > 1 ? '请分析这些图片' : '请分析这张图片'
-    if (
-      !v.workspace.isTrusted ||
-      v.env.remoteName !== 'ssh-remote' ||
-      v.workspace.workspaceFolders?.length !== 1
-    ) {
-      this.post('error', '请先使用 Remote SSH 打开一个受信任的单目录项目')
+    if (!projectUri(v)) {
+      this.post('error', '请打开受信任的本机或 SSH 项目文件夹')
       return
     }
+    this.clearQuestion()
     if (!images.length && text.trim() === '/doctor') return this.doctor()
     this.busy = true
     this.clearRestore()
@@ -950,8 +1053,8 @@ class Chat {
       if (s !== this.session) return
       const active = v.window.activeTextEditor?.document.uri
       const file =
-        active && v.workspace.getWorkspaceFolder(active)
-          ? v.workspace.asRelativePath(active)
+        active && v.workspace.getWorkspaceFolder(active)?.uri.toString() === s.workspace
+          ? v.workspace.asRelativePath(active, false)
           : null
       if (
         s.workspace !== (await remote('info')).workspace ||
@@ -999,7 +1102,7 @@ class Chat {
             type: 'text',
             text:
               (file
-                ? 'Current remote editor: ' + JSON.stringify(file) + '\n'
+                ? 'Current workspace editor: ' + JSON.stringify(file) + '\n'
                 : '') + text,
             text_elements: [],
           },
@@ -1018,7 +1121,7 @@ class Chat {
     } catch (e) {
       if (s !== this.session) return
       this.post('error',e.message.startsWith('未能创建检查点') ? e.message :
-        e.message + ' · 请检查当前 SSH 工作区及本机 Codex 登录状态')
+        e.message + ' · 请检查当前工作区及本机 Codex 登录状态')
       this.close()
     }
   }
@@ -1028,16 +1131,14 @@ exports.activate = (ctx) => {
   const chat = new Chat(ctx)
   drop.install(v, ctx, chat)
   ctx.subscriptions.push(
+    v.commands.registerCommand('remoteBridge.switchProject', () => chat.switchProject()),
     v.commands.registerCommand('remoteBridge.manageCheckpoints', () => manage(chat)),
     v.window.registerWebviewViewProvider('remoteBridge.chat', chat, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
     v.workspace.onDidChangeWorkspaceFolders(() => {
-      chat.pendingFiles?.clear()
-      chat.close()
-      chat.post('reset', '')
-      chat.showHost()
-      chat.post('directRestore', chat.directRestore(v.workspace.workspaceFolders?.[0]?.uri.toString()))
+      if (!projectUri(v)) projectUri.select(v, undefined)
+      chat.resetProject()
     }),
     { dispose: () => chat.close() },
   )

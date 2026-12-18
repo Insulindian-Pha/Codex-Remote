@@ -1,4 +1,5 @@
 'use strict'
+const projectUri = require('./workspace')
 
 // Compare in LF coordinates, including when VS Code copied from a CRLF document.
 const normalize = text => text.replace(/\r\n?/g, '\n')
@@ -6,12 +7,11 @@ function locate(v, raw) {
   if (typeof raw !== 'string' || raw.length > 262144) return
   const text = normalize(raw)
   const lines = text.replace(/\n$/, '').split('\n').length
-  const folder = v.workspace.workspaceFolders?.[0]
-  if (lines < 2 || !text.trim() || !folder || !v.workspace.isTrusted ||
-      folder.uri.scheme !== 'vscode-remote' || v.workspace.workspaceFolders.length !== 1) return
-  const eligible = doc => doc && !doc.isClosed && doc.uri.scheme === folder.uri.scheme &&
-    doc.uri.authority === folder.uri.authority &&
-    v.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString()
+  const root = projectUri(v)
+  if (lines < 2 || !text.trim() || !root) return
+  const eligible = doc => doc && !doc.isClosed && doc.uri.scheme === root.scheme &&
+    doc.uri.authority === root.authority &&
+    v.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === root.toString()
   const result = (doc,start) => ({path:v.workspace.asRelativePath(doc.uri,false),start,end:start+lines-1})
   const editor = v.window.activeTextEditor
   if (editor?.selections?.length === 1 && !editor.selection.isEmpty && eligible(editor.document) &&

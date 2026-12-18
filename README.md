@@ -1,12 +1,18 @@
-# Codex Remote 0.9.3
+# Codex Remote 0.9.12
 
-在桌面版 VS Code 的 Remote SSH 窗口聊天。本机扩展启动 Codex App Server 并在会话中注册五个动态工具，文件操作通过 VS Code 工作区 API 完成，命令由当前 SSH 窗口的集成终端执行。模型连接使用本机 Codex 的网络环境，远程端无需 Codex 或 OpenAI 密钥。当前针对 Linux 本机与 Linux 远端，建议先用测试项目。
+在 Linux 桌面版 VS Code 的本机或 Remote SSH 窗口聊天。本机扩展启动 Codex App Server 并在会话中注册五个动态工具，文件操作通过 VS Code 工作区 API 完成，命令由当前 SSH 窗口的集成终端执行。模型连接使用本机 Codex 的网络环境，远程端无需 Codex 或 OpenAI 密钥。当前针对 Linux 本机与 Linux 远端，建议先用测试项目。
+
+## 多文件夹工作区
+
+一个窗口可打开多个文件夹。插件首次加载时优先使用活动编辑器所在项目，否则使用第一个项目。点击聊天顶部的「项目 ▾」或运行「Codex Remote: 切换项目」可更换项目。切换前请保存草稿，结束当前操作并暂停自动目标。每次对话只关联一个根目录，切换编辑器不会改变执行目录。历史、审批偏好和检查点按项目保存。终端命令仍拥有当前用户权限。
 
 ## 安装
 
-1. 在本机终端检查 `node -v`、`codex --version`、`codex login status`。本地验证使用 Node 20、Codex CLI 0.177.4 和 VS Code 1.150。先安装 Microsoft Remote - SSH 并完成本机 Codex 登录。
-2. 在本地 VS Code 窗口按 Ctrl+Shift+P，选择 **Extensions: Install from VSIX...**，安装 `codex-remote-bridge-0.9.3.vsix`。
-3. 通过 **Remote-SSH: Connect to Host...** 连接服务器，插件从窗口自动读取 SSH 主机别名及项目路径。无需填写主机名或安装远程 Worker。旧版 Worker 可在远端禁用。升级后请执行 **Developer: Reload Window**。
+1. 在本机终端检查 `node -v`、`codex --version`、`codex login status`。本地验证使用 Node 20、Codex CLI 0.177.4 和 VS Code 1.150。仅 SSH 模式需要安装 Microsoft Remote - SSH 并完成本机 Codex 登录。
+2. 在本地 VS Code 窗口按 Ctrl+Shift+P，选择 **Extensions: Install from VSIX...**，安装 `codex-remote-bridge-0.9.12.vsix`。
+3. **本机使用**：直接打开一个受信任的本地文件夹，在 Codex Remote 顶部核对「本机 · 路径」。命令以本机当前用户权限执行，文件、临时目录和检查点都在本机。可输入 /doctor 检查环境。升级后请重载窗口。
+
+   **SSH 使用**：通过 **Remote-SSH: Connect to Host...** 连接服务器，插件从窗口自动读取 SSH 主机别名及项目路径。无需填写主机名或安装远程 Worker。旧版 Worker 可在远端禁用。升级后请执行 **Developer: Reload Window**。
 4. 打开一个可信的远程文件夹，点击活动栏的终端形图标 **Codex Remote**。先发送“请调用 remote_list 列出根目录，仅读取，不执行命令”。再测试“新建 bridge-test.txt 写入 hello，然后运行 pwd”。分别检查 Diff、命令、主机和工作路径。点允许一次才会保存或执行。在文件面板撤销新建文件，检查它已消失，再点“撤销恢复”确认内容回到 hello。
 5. 若出现 ENOENT，先在本机终端执行 `command -v codex` 和 `command -v node`。在**本地用户** settings.json 添加实际路径，点击新会话。请把示例中的路径替换为本机命令输出。
 
@@ -21,6 +27,10 @@
 
 插件在远端 /tmp 下创建权限为 700 的随机目录，临时保存合并的标准输出、错误输出和退出码。插件约每 250 毫秒读取一次，Bash 退出时清理。异常断电或强制终止可能留下临时文件。命令不依赖 Shell Integration。程序自身可能缓冲输出。
 若本机必须使用网络代理，请确保启动 VS Code 的环境能供 Codex 使用。插件不会给远端的 pip、git 等命令提供网络代理。
+
+## 0.9.5 上下文监控
+
+输入框右下角的圆环显示上下文占用（最近一次请求总 Token ÷ 模型窗口）。点击圆环打开详情浮窗，再次点击圆环关闭。点击其他位置、继续输入或切换会话时，浮窗保持展开。彩条按缓存输入、未缓存输入和输出分段，明细还显示当前线程累计 Token 和缓存命中率（累计缓存输入 ÷ 累计输入）。数据随 Codex 通知刷新，缺失的指标显示「—」。
 
 ## 0.9.3 对话与代码版本树
 

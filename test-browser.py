@@ -20,13 +20,55 @@ page = page.replace('</body>', r"""<script nonce="NONCE">
   const check = (ok,label) => { if (!ok) throw Error(label) }
   try {
     check(outbox.some(m=>m.type==='ready'),'boot')
+    check(el('usage').hidden,'initially closed')
+    el('usageToggle').click()
+    send('usage',{last:{totalTokens:250,inputTokens:200,cachedInputTokens:150,outputTokens:50},modelContextWindow:1000,
+      total:{inputTokens:2000,cachedInputTokens:1500,outputTokens:500,totalTokens:2500}})
+    check(!el('usage').hidden && el('usageWindow').textContent.includes('25%') &&
+      el('usageCache').textContent.includes('75%') && el('usageTotal').textContent.includes('2,500'),'usage')
+    document.body.click()
+    el('prompt').click()
+    check(!el('usage').hidden && el('usageToggle').style.getPropertyValue('--fill')==='25%' &&
+      el('usageFresh').textContent==='50' && el('usageBar').firstElementChild.style.width==='15%','pinned usage')
+    check(el('usage').getBoundingClientRect().bottom <= el('composer').getBoundingClientRect().top,'floating usage')
+    send('usage',{last:{totalTokens:136485,inputTokens:135780,cachedInputTokens:129413,outputTokens:705},modelContextWindow:258400})
+    const track = el('usageBar').getBoundingClientRect()
+    const parts = [...el('usageBar').children].map(part=>part.getBoundingClientRect())
+    check(el('usageWindow').textContent.includes('52.8%') && track.width>0,'usage ratio')
+    let edge = track.left
+    for (const [index,tokens] of [129413,6367,705].entries()) {
+      const part = parts[index]
+      check(part.height===5 && part.width>0 && Math.abs(part.left-edge)<0.1,'visible contiguous segment '+index)
+      check(Math.abs(part.width-track.width*tokens/258400)<0.1,'segment width '+index)
+      edge = part.right
+    }
+    check(Math.abs(edge-track.left-track.width*136485/258400)<0.1,'usage fill')
+    send('usage',{total:{inputTokens:0,cachedInputTokens:0}})
+    check([...el('usageBar').children].every(part=>part.getBoundingClientRect().width===0),'empty usage')
+    check(el('usageCache').textContent.includes('—') && el('usageWindow').textContent.includes('—'),'unknown usage')
+    send('usage',null)
+    check(!el('usage').hidden && el('usageTotal').textContent.includes('—'),'clear without closing')
+    el('usageToggle').click()
+    check(el('usage').hidden,'toggle closed')
     send('host','demo · /project')
     send('scanStats',{files:104,reused:100,skipped:2,ms:50})
     check(el('mark').title.includes('104'),'stats')
+    el('prompt').textContent='未发草稿'
+    send('question',{id:'one',question:'是否影响独立任务？',options:[{label:'只改 MGDP'},{label:'两者都改'}],custom:true})
+    check(el('questionPanel').offsetHeight>0,'visible question')
+    el('questionPanel').querySelector('.answerOption').click()
+    check(outbox.at(-1).type==='answerQuestion' && outbox.at(-1).index===0,'choice')
+    send('question',null)
+    send('choiceSent','只改 MGDP')
+    check(el('questionPanel').hidden && el('prompt').textContent==='未发草稿','preserve draft')
     send('user','演示')
-    send('end','**hello**')
+    send('end','**hello**\n\n~~~cpp\nconst scalar_t tauPd = 1;\n~~~\n\n|特性|当前|\n|---|---|\n|速度|有|')
     send('idle','')
     check(document.querySelector('#history strong')?.textContent==='hello','markdown')
+    for (const selector of ['.markdown p','.markdown pre','.markdown td','.user','#prompt']) {
+      const style = getComputedStyle(document.querySelector(selector))
+      check(style.fontSize==='14px' && style.lineHeight==='21px','font '+selector+' '+style.fontSize+' '+style.lineHeight)
+    }
     send('user','公式')
     send('end','对应的惩罚形式为：\n\\[\nr_{HFE}=-2\\sum \\max(|\\Delta q_{HFE}|-0.06,0)^2\n\\]\n\\[\n\\boxed{r_{KFE}=0}\n\\]\n行内 \\(x_i\\) 和 $y^2$，代码 \x60$x$\x60\n\n$$z^2$$')
     send('idle','')
@@ -65,7 +107,7 @@ page = page.replace('</body>', r"""<script nonce="NONCE">
     const last = () => [...document.querySelectorAll('#history .user')].at(-1)
     check(last().querySelector('.ref')?.textContent==='__init__.py (80-81)','sent snippet')
     send('idle','')
-    const question = '「JEPLO-main/」有多少次扫描\n\n引用远程路径（以 / 结尾的是文件夹，请按需列目录和读取）：["JEPLO-main/"]'
+    const question = '「JEPLO-main/」有多少次扫描\n\n引用项目路径（以 / 结尾的是文件夹，请按需列目录和读取）：["JEPLO-main/"]'
     send('user',question)
     check(last().textContent==='JEPLO-main有多少次扫描' && last().querySelector('.ref svg'),'folder label')
     send('idle','')
@@ -121,7 +163,7 @@ page = page.replace('</body>', r"""<script nonce="NONCE">
 </script></body>""").replace('NONCE',uuid4().hex)
 with TemporaryDirectory() as tmp:
     file = Path(tmp)/'webview.html'
-    for width in (320, 340, 720):
+    for width in (320, 340, 617, 632, 720):
         # Chromium enforces a minimum outer window size. Constrain the iframe itself.
         file.write_text(f'<body><iframe width="{width}" height="780" srcdoc="{escape(page,quote=True)}" '
                         'onload="Object.assign(document.body.dataset,this.contentDocument.body.dataset)"></iframe>')

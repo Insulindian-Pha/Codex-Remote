@@ -16,7 +16,7 @@ docs = [Path('README.md'),Path('THIRD_PARTY_NOTICES.md')]
 if not docs[0].read_text().startswith('# '+m['displayName']+' '+m['version']+'\n') or dest.name not in docs[0].read_text():
     raise ValueError('Update README version and installation filename')
 runtime = [folder/name for name in (
-    'chat.html checkpoints.js client.js command-rule.js conflicts.js drop.js extension.js '
+    'workspace.js chat.html checkpoints.js client.js command-rule.js conflicts.js drop.js extension.js '
     'history.js katex.css katex.js icon.svg maintenance.js marked.js package.json paste.js remote.js snapshot.py trace.js tree.js tree-view.js versions.js'
 ).split()]
 

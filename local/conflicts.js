@@ -1,5 +1,6 @@
 'use strict'
 const v = require('vscode')
+const projectUri = require('./workspace')
 const {randomUUID} = require('node:crypto')
 const {snapshot} = require('./remote')
 
@@ -35,8 +36,8 @@ async function manual(chat,m) {
     if (!draft.output) {
       const names = await snapshot(workspace,'draft',[pending.ticket,row.index,draft.uid])
       if (chat.pendingApproval !== pending) return
-      const root = v.workspace.workspaceFolders[0].uri
-      if (root.toString() !== workspace) throw Error('远端项目已切换')
+      const root = projectUri(v)
+      if (root.toString() !== workspace) throw Error('项目已切换')
       for (const key of ['current','base','target','result'])
         draft[key] = root.with({path:names[key]})
       draft.output = draft.result
@@ -70,7 +71,7 @@ async function confirm(chat,s,ticket,label,rows,action,selectable,direct,single=
   if (!conflicts && (single || (direct && chat.directRestore(s.workspace))))
     return rows.map(row=>[row.index,'auto'])
   if (!chat.view || chat.pendingApproval) throw Error('无法显示检查点确认卡片')
-  const u = v.workspace.workspaceFolders[0].uri
+  const u = projectUri(v)
   const data = {
     id:randomUUID(), name:'checkpoint', question:'是否' + label + '？',
     action, changes:require('./versions').publicRows(rows), selectable, direct:direct && !conflicts,

@@ -16,9 +16,16 @@ async function main() {
       for await (const chunk of req) chunks.push(chunk)
       const body = JSON.parse(Buffer.concat(chunks))
       requests++
+      assert.match(JSON.stringify(body.input), /LOCAL Linux workspace/)
+      assert.ok(body.tools.some(t=>t.name==='remote_read' && t.description.includes('workspace')))
+
       const output = body.input.find(i=>i.type==='function_call_output' && i.call_id==='call_1')
       if (output) result = JSON.stringify(output.output)
-      const item = !output ? {type:'function_call',id:'fc_1',name:'remote_read',call_id:'call_1',
+      const answer = body.input.find(i=>i.type==='function_call_output' && i.call_id==='call_q')
+      if (answer) assert.match(JSON.stringify(answer.output),/Only A/)
+      const item = !answer ? {type:'function_call',id:'fc_q',name:'request_user_input',call_id:'call_q',
+        arguments:JSON.stringify({questions:[{id:'scope',header:'Scope',question:'Which project?',options:[
+          {label:'Only A',description:'First project'},{label:'Both',description:'All projects'}]}]}),status:'completed'} : !output ? {type:'function_call',id:'fc_1',name:'remote_read',call_id:'call_1',
         arguments:'{"path":"demo.txt"}',status:'completed'} :
         {type:'message',id:'msg_1',role:'assistant',status:'completed',
           content:[{type:'output_text',text:'fixture complete',annotations:[]}]}
@@ -66,13 +73,14 @@ stream_max_retries = 0
       assert.equal(args.path,'demo.txt')
       return fs.readFileSync(dir+'/demo.txt','utf8')
     })
-    const threadId = await client.start()
+    client.askQuestions = async ({questions}) => ({scope:{answers:[questions[0].options[0].label]}})
+    const threadId = await client.start(undefined, undefined, {scheme:'file',path:'/tmp/demo'})
     await client.request('turn/start',{threadId,input:[{type:'text',text:'local fixture',text_elements:[]}]})
     timer = setTimeout(()=>finish(),15000)
     const turn = await done
     if (failure) throw failure
     assert.equal(turn?.status,'completed',JSON.stringify({requests,errors}))
-    assert.equal(requests,2)
+    assert.equal(requests,3)
     assert.match(result,/fixture contents/)
     const read = await client.request('thread/read',{threadId,includeTurns:true})
     assert.ok(read.thread.turns[0].items.some(x=>x.type==='agentMessage' && x.text==='fixture complete'))

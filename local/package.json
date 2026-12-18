@@ -2,8 +2,8 @@
   "name": "codex-remote-bridge",
   "displayName": "Codex Remote",
   "publisher": "local-dev",
-  "description": "Local Codex chat for Remote SSH projects. Automatically uses the active SSH workspace.",
-  "version": "0.9.3",
+  "description": "Local Codex chat for Linux local and Remote SSH projects.",
+  "version": "0.9.12",
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -34,7 +34,7 @@
       "remoteBridge": [
         {
           "id": "remoteBridge.chat",
-          "name": "远程开发",
+          "name": "项目开发",
           "type": "webview",
           "initialSize": 10
         },
@@ -52,7 +52,7 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "description": "每轮在远端用户目录保存源码快照，用于恢复对话和代码。"
+          "description": "每轮在项目所在机器的用户目录保存源码快照，用于恢复对话和代码。"
         },
         "remoteBridge.codexPath": {
           "type": "string",
@@ -77,11 +77,15 @@
           "minimum": 0,
           "default": 0,
           "scope": "machine",
-          "description": "每个远端项目创建快照时的对象容量上限（MiB）。0 表示不限。超出后停止保存新对象，已有记录不会被自动删除。恢复操作不受此限制。"
+          "description": "每个项目创建快照时的对象容量上限（MiB）。0 表示不限。超出后停止保存新对象，已有记录不会被自动删除。恢复操作不受此限制。"
         }
       }
     },
     "commands": [
+      {
+        "command": "remoteBridge.switchProject",
+        "title": "Codex Remote: 切换项目"
+      },
       {
         "command": "remoteBridge.manageCheckpoints",
         "title": "Codex Remote: 管理检查点"

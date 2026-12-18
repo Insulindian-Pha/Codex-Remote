@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const locate = require('./local/paste')
 const uri = {scheme:'vscode-remote',authority:'ssh-remote+test'}
 const folder = {uri}
-const v = {window:{},workspace:{workspaceFolders:[folder],isTrusted:true,
+const v = {env:{remoteName:'ssh-remote'},window:{},workspace:{workspaceFolders:[folder],isTrusted:true,
   getWorkspaceFolder:()=>folder,asRelativePath:u=>u.path,textDocuments:[]}}
 const text = Array.from({length:25},(_,i)=>'line '+i).join('\n')+'\n'
 const data = '\r\n'.repeat(79)+text.replaceAll('\n','\r\n')
