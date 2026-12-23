@@ -127,13 +127,14 @@ class Checkpoints {
     const row = s.redo && !s.points.length ? {
       id:'empty:' + s.redo.source, time:Date.now(), title:'回退分支 · 第一轮之前',
       redo:s.redo, options:s.options, extras:s.extras,
-    } : undefined
+    } : null
     await this.state.update('emptyBranch.' + s.workspace, row)
   }
   async promoteEmpty(s) {
     if (!s.redo || this.empty(s.workspace)?.redo?.source !== s.redo.source) return
     await this.save(s)
-    await this.state.update('emptyBranch.' + s.workspace, undefined)
+    // A retry of a partial migration must not resurrect a promoted branch.
+    await this.state.update('emptyBranch.' + s.workspace, null)
   }
   load(s) {
     const data = this.state.get(key(s), {})

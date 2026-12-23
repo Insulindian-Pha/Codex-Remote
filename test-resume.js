@@ -50,7 +50,7 @@ const client = () =>
     assert.equal(transcript(c.turns)[0].text, 'offline history check')
     const store = new Map()
     const state = {
-      get: (key, value) => store.get(key) || value,
+      get: (key, value) => store.has(key) ? store.get(key) : value,
       update: (key, value) => store.set(key, value),
     }
     const history = new History(state)
@@ -62,6 +62,43 @@ const client = () =>
     )
     assert.equal(history.list('ssh-remote+b/project').length, 0)
     assert.equal(history.list('ssh-remote+a/other').length, 0)
+    const {importHistory} = require('./local/migrate-history')
+    const project = 'file:///project', ssh = 'vscode-remote://ssh-remote%2Ba/project'
+    const old = {workspace:project,id:'first',title:'old',time:1}
+    const checkpoint = 'checkpoint.v1.'+project+':first'
+    const view = 'historyView.v1.'+project+':first'
+    const branch = 'emptyBranch.'+project
+    const single = {
+      'codexRemote.threads.v1':[old,{...old,workspace:ssh}],
+      [checkpoint]:{points:[{id:'turn'}]},
+      [view]:{alias:'custom',pinned:true},
+      ['tree.v1.'+project+':first']:{name:'branch'},
+      ['treePins.v1.'+project+':first']:[{name:'start'}],
+      'snippets.turn':['src'],
+      [branch]:{redo:{source:'first'}},
+      ['approvalMode.v1.'+project]:'full',
+      ['directRestore.'+project]:true,
+    }
+    const multi = {
+      'codexRemote.threads.v1':[{...old,id:'second'}, {...old,title:'new',time:2}],
+      [checkpoint]:{points:[{id:'turn'},{id:'next'}]},
+    }
+    await importHistory(state,[multi,single])
+    assert.deepEqual(history.list(project).map(r=>r.title),['new','old'])
+    assert.deepEqual(history.list(ssh),[{...old,workspace:ssh}])
+    assert.equal(store.get(checkpoint).points.length,2)
+    for (const key of Object.keys(single).filter(k=>/^(tree|snippets|historyView|emptyBranch)/.test(k)))
+      assert.deepEqual(store.get(key),single[key])
+    assert.equal(store.has('approvalMode.v1.'+project),false)
+    assert.equal(store.has('directRestore.'+project),false)
+    store.set(view,{archived:true})
+    store.set(branch,null)
+    await history.remember(project,'third','latest')
+    await importHistory(state,[single,multi])
+    assert.deepEqual(history.list(project).map(r=>r.id),['third','first','second'])
+    assert.deepEqual(store.get(view),{archived:true})
+    assert.equal(store.get(branch),null)
+    console.log('Single-folder and multi-root migration, duplicate indexes, metadata and isolation passed')
     console.log(
       'Native thread resume, history index and workspace isolation passed',
     )

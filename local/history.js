@@ -1,13 +1,13 @@
 'use strict'
 const { replay } = require('./trace')
-const key = 'codexRemote.threads.v1'
+const indexKey = workspace => 'codexRemote.threads.v2.' + workspace
 class History {
   constructor(state) {
     this.state = state
   }
   list(workspace) {
     return this.state
-      .get(key, [])
+      .get(indexKey(workspace), [])
       .filter((row) => row.workspace === workspace)
       .sort((a, b) => b.time - a.time)
   }
@@ -47,6 +47,7 @@ class History {
     await this.state.update(row.key,{...this.state.get(row.key,{}),...changes})
   }
   async remember(workspace, id, text, options) {
+    const key = indexKey(workspace)
     const rows = this.state.get(key, [])
     const previous = rows.find((x) => x.id === id && x.workspace === workspace)
     const title = previous?.title || text.trim().split('\n')[0].slice(0, 90)
@@ -109,4 +110,4 @@ function overview(turn) {
     state:({failed:'失败',interrupted:'已中断'})[turn.status],
     time:turn.completedAt ? turn.completedAt*1000 : undefined}
 }
-module.exports = { History, transcript, overview }
+module.exports = { indexKey, History, transcript, overview }

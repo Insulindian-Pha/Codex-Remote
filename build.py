@@ -17,7 +17,7 @@ if not docs[0].read_text().startswith('# '+m['displayName']+' '+m['version']+'\n
     raise ValueError('Update README version and installation filename')
 runtime = [folder/name for name in (
     'workspace.js chat.html checkpoints.js client.js command-rule.js conflicts.js drop.js extension.js '
-    'history.js katex.css katex.js icon.svg maintenance.js marked.js package.json paste.js remote.js snapshot.py trace.js tree.js tree-view.js versions.js'
+    'history.js katex.css katex.js icon.svg maintenance.js migrate-history.js marked.js package.json paste.js remote.js snapshot.py trace.js tree.js tree-view.js versions.js'
 ).split()]
 
 def put(z, name, data):

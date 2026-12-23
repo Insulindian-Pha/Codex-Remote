@@ -20,9 +20,10 @@ class Chat {
     this.mode = 'ask'
     this.generation = 0
     this.commandRules = new Set()
-    this.checkpoints = new Checkpoints(ctx.workspaceState)
-    this.state = ctx.workspaceState
-    this.history = new History(ctx.workspaceState)
+    this.preferences = ctx.workspaceState
+    this.state = ctx.globalState
+    this.checkpoints = new Checkpoints(this.state)
+    this.history = new History(this.state)
     this.restoreMode()
   }
   rows(workspace) {
@@ -58,7 +59,7 @@ class Chat {
   }
   restoreMode() {
     const workspace = projectUri(v)?.toString()
-    const saved = workspace && this.state.get('approvalMode.v1.' + workspace)
+    const saved = workspace && this.preferences.get('approvalMode.v1.' + workspace)
     this.mode = saved === 'auto' || saved === 'full' ? saved : 'ask'
     this.modeWorkspace = workspace
     this.commandRules = new Set()
@@ -96,16 +97,16 @@ class Chat {
     this.modeWorkspace = info.workspace
     this.post('mode', mode)
     try {
-      await this.state.update('approvalMode.v1.' + info.workspace, persist ? mode : 'ask')
+      await this.preferences.update('approvalMode.v1.' + info.workspace, persist ? mode : 'ask')
     } catch (error) {
       throw Error('审批设置未能保存，请重新选择。' + error.message)
     }
   }
   directRestore(workspace) {
-    return this.state.get('directRestore.' + workspace, false) === true
+    return this.preferences.get('directRestore.' + workspace, false) === true
   }
   async setDirectRestore(workspace, enabled) {
-    await this.state.update('directRestore.' + workspace, enabled)
+    await this.preferences.update('directRestore.' + workspace, enabled)
     this.post('directRestore', enabled)
   }
   finishApproval(id, allowed = false, similar = false, direct = false, selected, resolutions) {
@@ -1126,7 +1127,12 @@ class Chat {
     }
   }
 }
-exports.activate = (ctx) => {
+exports.activate = async (ctx) => {
+  try {
+    await require('./migrate-history').migrate(ctx)
+  } catch (e) {
+    v.window.showWarningMessage('旧对话索引迁移未完成：' + e.message)
+  }
   require('./remote').activate(ctx)
   const chat = new Chat(ctx)
   drop.install(v, ctx, chat)

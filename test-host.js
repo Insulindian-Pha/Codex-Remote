@@ -39,5 +39,27 @@ exports.run = async function () {
   assert.equal(cfg.get('checkpoints'),true)
   assert.equal(cfg.get('incrementalSnapshots'),false)
   assert.equal(cfg.get('snapshotLimitMiB'),0)
+  // Extension test windows may use an in-memory globalState. Observe the
+  // actual history read when adding a folder refreshes the view.
+  const {History} = require(extension.extensionPath + '/history.js')
+  const list = History.prototype.list
+  let loaded
+  History.prototype.list = function (project) {
+    const rows = list.call(this, project)
+    if (project === workspace) loaded = {rows,state:this.state}
+    return rows
+  }
+  try {
+    const third = vscode.Uri.file(process.env.BRIDGE_TEST_ROOT+'/third')
+    fs.mkdirSync(third.fsPath)
+    assert.ok(vscode.workspace.updateWorkspaceFolders(2,0,{uri:third}))
+    for (let n=0; n<100 && !loaded; n++) await new Promise(r=>setTimeout(r,30))
+    assert.ok(loaded, 'history was not refreshed')
+    assert.deepEqual(loaded.rows.map(r=>r.id), ['old'], JSON.stringify(loaded.state.keys()))
+    assert.ok(loaded.state.get('checkpoint.v1.'+workspace+':old'))
+    assert.equal(loaded.state.get('approvalMode.v1.'+workspace),undefined)
+  } finally {
+    History.prototype.list = list
+  }
   fs.writeFileSync(process.env.BRIDGE_TEST_ROOT+'/activation-ok',extension.packageJSON.version)
 }

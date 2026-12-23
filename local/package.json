@@ -3,7 +3,7 @@
   "displayName": "Codex Remote",
   "publisher": "local-dev",
   "description": "Local Codex chat for Linux local and Remote SSH projects.",
-  "version": "0.9.12",
+  "version": "0.9.13",
   "engines": {
     "vscode": "^1.95.0"
   },

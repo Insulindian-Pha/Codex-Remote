@@ -279,7 +279,7 @@ const call = (name, args, mode) =>
     process.env.CODEX_HOME = home
     process.env.OPENAI_BASE_URL = 'http://127.0.0.1:1/v1'
     process.env.OPENAI_API_KEY = 'offline-test'
-    const data = new Map(), events = []
+    const prefs = new Map(), data = new Map(), events = []
     let chat, provider
     vscode.workspace.registerTextDocumentContentProvider = (_,p)=>{provider=p}
     vscode.TreeItem = vscode.ThemeIcon = class {}
@@ -292,7 +292,9 @@ const call = (name, args, mode) =>
     Module._load = function(name,...args) {
       return name === 'vscode' ? vscode : load.call(this,name,...args)
     }
-    require('./local/extension').activate({subscriptions:[],workspaceState:{
+    await require('./local/extension').activate({subscriptions:[],workspaceState:{
+      keys:()=>[...prefs.keys()], get:(k,d)=>prefs.get(k) ?? d, update:async(k,v)=>prefs.set(k,v)
+    },globalState:{
       get:(k,d)=>data.get(k) || d, update:async(k,v)=>data.set(k,v)
     }})
     Module._load = load
@@ -787,7 +789,7 @@ const call = (name, args, mode) =>
       await treeFlow()
     } finally {
       chat.close()
-      fs.rmSync(home,{recursive:true,force:true})
+      fs.rmSync(home,{recursive:true,force:true,maxRetries:5})
     }
   }
 })().finally(() => fs.rmSync(base, { recursive: true }))

@@ -48,47 +48,45 @@ const v = {
 Module._load = function (name, ...args) {
   return name === 'vscode' ? v : load.call(this, name, ...args)
 }
-const savedModes = new Map()
-require('./local/extension').activate({
-  subscriptions: [],
-  workspaceState: {
-    update: async (key,value) => savedModes.set(key,value),
-    get: key => savedModes.get(key) ??
-      [1, 4, 3, 2]
-        .map((time) => ({
-          workspace: 'demo',
-          time,
-          title: 'chat',
-          id: String(time),
-        }))
-        .concat({ workspace: 'other', time: 5 }),
-  },
+const savedModes = new Map([['codexRemote.threads.v1',
+  [1, 4, 3, 2].map(time=>({workspace:'demo',time,title:'chat',id:String(time)}))
+    .concat({workspace:'other',id:'5',time:5})]])
+const history = new Map()
+const memento = data => ({
+  keys: () => [...data.keys()],
+  update: async (key,value) => data.set(key,value),
+  get: (key,fallback) => data.get(key) ?? fallback,
 })
-Module._load = load
-const messages = []
-chat.resolveWebviewView({
-  visible: true,
-  webview: {
-    onDidReceiveMessage(fn) {
-      send = fn
-    },
-    postMessage(m) {
-      messages.push(m)
-    },
-  },
-  onDidDispose() {},
-})
-send({ type: 'ready' })
-const recent = messages.find((m) => m.type === 'recents').text
-assert.equal(recent.total, 4)
-assert.deepEqual(
-  recent.rows.map((r) => r.id),
-  ['4', '3', '2'],
-)
-send({ type: 'recent' })
-assert.equal(messages.at(-1).type, 'historyList')
-assert.deepEqual(messages.at(-1).text.rows.map(r => r.id), ['4', '3', '2', '1'])
 ;(async () => {
+  await require('./local/extension').activate({
+    subscriptions: [],
+    workspaceState: memento(savedModes),
+    globalState: memento(history),
+  })
+  Module._load = load
+  const messages = []
+  chat.resolveWebviewView({
+    visible: true,
+    webview: {
+      onDidReceiveMessage(fn) {
+        send = fn
+      },
+      postMessage(m) {
+        messages.push(m)
+      },
+    },
+    onDidDispose() {},
+  })
+  send({ type: 'ready' })
+  const recent = messages.find((m) => m.type === 'recents').text
+  assert.equal(recent.total, 4)
+  assert.deepEqual(
+    recent.rows.map((r) => r.id),
+    ['4', '3', '2'],
+  )
+  send({ type: 'recent' })
+  assert.equal(messages.at(-1).type, 'historyList')
+  assert.deepEqual(messages.at(-1).text.rows.map(r => r.id), ['4', '3', '2', '1'])
   chat.session = { catalog: [{ id: 'astra', levels: ['low'], fastTier: 'priority' }] }
   const select = fast => send({ type: 'selectModel', model: 'astra', effort: 'low', fast })
   await select(true)
