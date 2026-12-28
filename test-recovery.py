@@ -34,6 +34,44 @@ with tempfile.TemporaryDirectory() as home:
             return data['result']
 
     p, q = root/'a.txt', root/'b.py'
+    log = root/'logger'/'run_log.txt'
+    log.parent.mkdir()
+    log.write_text('private')
+    log.chmod(0)
+    if not os.access(log, os.R_OK):
+        before = run('capture', [True])
+        assert json.loads((store/before).read_bytes())['skipped'] == {'logger/run_log.txt':'无读取权限'}
+        q.write_text('changed')
+        result = run('finish', [before, True])
+        assert result['stats']['skipped'] == 1 and len(result['changes']) == 1
+        log.chmod(0o600)
+        readable = run('finish', [result['after'], True])
+        assert readable['omitted'] == ['logger/run_log.txt'] and not readable['changes']
+        assert not run('apply', [[readable['after'],result['after']]])['count']
+        assert log.read_text() == 'private'
+        q.unlink()
+    backup = log.parent/'.13.robosense_recovery_backup'/'20261218-230149-bhve35dw'
+    backup.mkdir(parents=True)
+    child = backup/'settings.json'
+    child.write_text('original')
+    initial = run('capture', [True])
+    for mode in (0, 0o400, 0o100):
+        backup.chmod(mode)
+        try:
+            if os.access(backup, os.R_OK | os.X_OK):
+                continue
+            blocked = run('finish', [initial, True])
+            assert blocked['omitted'] == [str(child.relative_to(root))] and not blocked['changes']
+            assert not run('preview', [[blocked['after'], initial]])['count']
+        finally:
+            backup.chmod(0o700)
+        assert not run('apply', [[initial, blocked['after']]])['count']
+        assert child.read_text() == 'original'
+    child.unlink()
+    backup.rmdir()
+    backup.parent.rmdir()
+    log.unlink()
+    log.parent.rmdir()
     p.write_bytes(b'x'*(4194304+1))
     large = run()
     p.write_text('small')

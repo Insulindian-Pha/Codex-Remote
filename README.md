@@ -1,4 +1,4 @@
-# Codex Remote 0.9.13
+# Codex Remote 0.9.15
 
 在 Linux 桌面版 VS Code 的本机或 Remote SSH 窗口聊天。本机扩展启动 Codex App Server 并在会话中注册五个动态工具，文件操作通过 VS Code 工作区 API 完成，命令由当前 SSH 窗口的集成终端执行。模型连接使用本机 Codex 的网络环境，远程端无需 Codex 或 OpenAI 密钥。当前针对 Linux 本机与 Linux 远端，建议先用测试项目。
 
@@ -9,7 +9,7 @@
 ## 安装
 
 1. 在本机终端检查 `node -v`、`codex --version`、`codex login status`。本地验证使用 Node 20、Codex CLI 0.177.4 和 VS Code 1.150。仅 SSH 模式需要安装 Microsoft Remote - SSH 并完成本机 Codex 登录。
-2. 在本地 VS Code 窗口按 Ctrl+Shift+P，选择 **Extensions: Install from VSIX...**，安装 `codex-remote-bridge-0.9.13.vsix`。
+2. 在本地 VS Code 窗口按 Ctrl+Shift+P，选择 **Extensions: Install from VSIX...**，安装 `codex-remote-bridge-0.9.15.vsix`。
 3. **本机使用**：直接打开一个受信任的本地文件夹，在 Codex Remote 顶部核对「本机 · 路径」。命令以本机当前用户权限执行，文件、临时目录和检查点都在本机。可输入 /doctor 检查环境。升级后请重载窗口。
 
    **SSH 使用**：通过 **Remote-SSH: Connect to Host...** 连接服务器，插件从窗口自动读取 SSH 主机别名及项目路径。无需填写主机名或安装远程 Worker。旧版 Worker 可在远端禁用。升级后请执行 **Developer: Reload Window**。
@@ -130,6 +130,7 @@
 
 - 依赖远端 Linux 的 /usr/bin/python3 和本机支持 thread/fork 的 Codex。插件使用固定脚本在远端扫描并按内容去重，无需 Git。每轮会额外启动两次终端。可在本机设置 remoteBridge.checkpoints 为 false 停止创建快照。
 - 仅包含不超过 4 MiB 的常见源码、配置、文本文件，完整列表见 local/snapshot.py。跳过 .git、logs、runs、wandb、node_modules、.venv、.env 文件、符号链接和多重硬链接等。不会恢复进程、依赖安装、Git 索引、模型权重、目录结构或工作区外的操作。
+- 创建快照时，遇到无法打开的文件或无权访问的子目录时，插件会记录跳过项并继续扫描。该检查点无法恢复跳过的文件或子目录中的内容。工作区根目录或快照存储访问失败仍会报错。
 - 快照位于远端 ~/.codex-remote-checkpoints/，仅当前用户可读，按项目路径隔离。包括符合条件的未跟踪文件和被 Git 忽略的配置，可能含敏感信息。快照不会自动过期。清理相应缓存后旧检查点将无法恢复。
 - 恢复前请保存编辑器内容。插件会核对文件内容和权限，无法自动合并时会要求选择。轮次进行期间其他程序或手动保存的修改也可能计入本轮，请先检查确认列表。多文件写入并非原子事务，恢复时请避免并发编辑。
 
@@ -197,7 +198,7 @@
 
 ## 构建和验证
 
-解压源码，进入项目目录。无 npm 运行时依赖。`python3 build.py` 生成 VSIX、源码压缩包和 SHA-256 校验清单。在 dist 目录执行 `sha256sum -c codex-remote-bridge-0.9.13.sha256` 可核对两份文件。
+解压源码，进入项目目录。无 npm 运行时依赖。`python3 build.py` 生成 VSIX、源码压缩包和 SHA-256 校验清单。在 dist 目录执行 `sha256sum -c codex-remote-bridge-0.9.15.sha256` 可核对两份文件。
 
 本地验证需要 Linux、Bash、Python 3、Node.js、Codex CLI、Chrome 和 VS Code。非默认安装路径可指定 CHROME_BIN、CODE_BIN（CLI）和 CODE_APP（桌面程序）。`bash verify.sh` 将依次检查语法、运行以下测试、构建并在临时目录安装和激活扩展。
 

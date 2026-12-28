@@ -63,6 +63,8 @@ def included(p):
 def fingerprint(st):
     return [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
+UNREADABLE = object()
+
 def inspect(p, capture=False, cache=None):
     check(included(p) and p.parent.resolve() == root / p.parent, '路径异常 ' + str(p))
     try:
@@ -83,7 +85,14 @@ def inspect(p, capture=False, cache=None):
                 and (store / hit[1][0]).is_file()):
             updated[str(p)] = hit
             return hit[1]
-    with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f:
+    # Only tolerate source access failures. Store and restore errors must propagate.
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except PermissionError:
+        if capture:
+            return UNREADABLE
+        raise
+    with os.fdopen(fd, 'rb') as f:
         data = f.read(limit + 1)
         check(fingerprint(os.fstat(f.fileno())) == stamp, '读取期间文件已变化 ' + str(p))
     check(len(data) == st.st_size and fingerprint(p.lstat()) == stamp, '扫描期间文件已变化 ' + str(p))
@@ -92,8 +101,8 @@ def inspect(p, capture=False, cache=None):
         updated[str(p)] = [stamp, entry]
     return entry
 
-def fail(e):
-    raise e
+DENIED_DIR = '无目录访问权限'
+SKIPPED_TREES = {'链接目录', DENIED_DIR}
 
 class Manifest(dict):
     def __init__(self, key):
@@ -121,7 +130,21 @@ def capture(incremental=False, quota=0):
         except (OSError, ValueError):
             generation, previous = 0, {}
     hits = 0
-    for base, dirs, names in os.walk('.', onerror=fail):
+    def walk_error(error):
+        if isinstance(error, PermissionError) and error.filename:
+            path = Path(error.filename)
+            if path != Path('.'):
+                skipped[str(path)] = DENIED_DIR
+                return
+        raise error
+
+    for base, dirs, names in os.walk('.', onerror=walk_error):
+        # A directory may allow listing names but deny traversal of its entries.
+        if not os.access(base, os.X_OK):
+            check(base != '.', '无工作区根目录访问权限')
+            skipped[str(Path(base))] = DENIED_DIR
+            dirs.clear()
+            continue
         for d in dirs[:]:
             path = Path(base) / d
             if included(path):
@@ -134,7 +157,9 @@ def capture(incremental=False, quota=0):
             p = Path(base) / name
             if included(p):
                 entry = inspect(p, True, (previous, updated) if incremental else None)
-                if entry:
+                if entry is UNREADABLE:
+                    skipped[str(p)] = '无读取权限'
+                elif entry:
                     files[str(p)] = entry
                     if incremental and previous.get(str(p)) is updated[str(p)]:
                         hits += 1
@@ -151,7 +176,7 @@ def capture(incremental=False, quota=0):
 def excluded_path(name, skipped):
     if not skipped or name in skipped:
         return name in skipped
-    return any(skipped.get(str(parent)) == '链接目录' for parent in Path(name).parents)
+    return any(skipped.get(str(parent)) in SKIPPED_TREES for parent in Path(name).parents)
 
 def differences(a, b):
     for name in sorted(a.keys() | b.keys()):
@@ -329,7 +354,7 @@ def prepare(steps, named=False):
         missing.update(omitted(a,b))
         for snapshot in (a,b):
             for path, reason in snapshot.skipped.items():
-                if excluded.get(path) != '链接目录':
+                if excluded.get(path) not in SKIPPED_TREES:
                     excluded[path] = reason
         for name in differences(a, b):
             if b.legacy and name not in b:
