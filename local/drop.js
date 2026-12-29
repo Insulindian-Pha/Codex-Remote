@@ -1,6 +1,8 @@
 'use strict'
 const projectUri = require('./workspace')
 const path = require('node:path').posix
+const { relativeInside } = require('./targets/detect')
+
 function parse(v, text) {
   if (typeof text !== 'string' || text.length > 256000)
     throw Error('文件列表无效')
@@ -11,7 +13,7 @@ function parse(v, text) {
 }
 function project(v) {
   const uri = projectUri(v)
-  if (!uri) throw Error('请打开一个受信任的本机或 Remote SSH 项目文件夹')
+  if (!uri) throw Error('请打开一个受信任的本机、WSL 或 Remote SSH 项目文件夹')
   return uri
 }
 async function inspect(v, root, file) {
@@ -46,7 +48,8 @@ async function choices(v, query) {
   const { target, type } = await inspect(v, root, dir)
   if (type !== v.FileType.Directory) throw Error('请选择文件夹')
   const entries = await v.workspace.fs.readDirectory(target)
-  if (project(v).toString() !== root.toString()) throw Error('工作区已改变')
+  if (projectUri.normalizeUriKey(project(v)) !== projectUri.normalizeUriKey(root))
+    throw Error('工作区已改变')
   return entries
     .filter(
       ([name, t]) =>
@@ -63,13 +66,18 @@ async function references(v, uris) {
   for (const u of uris) {
     if (u.scheme !== root.scheme || u.authority !== root.authority)
       throw Error('只能引用当前项目文件')
-    const file = path.relative(root.path, u.path)
+    const rawPath = String(u.path || '')
     if (
-      !u.path.startsWith('/') ||
+      (!rawPath.startsWith('/') && !/^[a-zA-Z]:[\\/]/.test(rawPath)) ||
+      rawPath.replace(/\\/g, '/').split('/').includes('..')
+    )
+      throw Error('请拖入当前项目内的文件或文件夹')
+    const file = relativeInside(root, u, { env: v.env })
+    if (
+      file === null ||
       file === '..' ||
       file.startsWith('../') ||
-      /[\\\x00-\x1f]/.test(file) ||
-      u.path.split('/').includes('..')
+      /[\\\x00-\x1f]/.test(file)
     )
       throw Error('请拖入当前项目内的文件或文件夹')
     const { type } = await inspect(v, root, file)
@@ -78,7 +86,7 @@ async function references(v, uris) {
   if (!files.size) throw Error('没有可引用的文件')
   if (
     !v.workspace.isTrusted ||
-    projectUri(v)?.toString() !== root.toString()
+    projectUri.normalizeUriKey(projectUri(v)) !== projectUri.normalizeUriKey(root)
   )
     throw Error('工作区已改变')
   return [...files]

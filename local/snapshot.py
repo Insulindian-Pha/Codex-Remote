@@ -1,14 +1,37 @@
-"""Run on the SSH host, with the workspace as the working directory."""
-import time, os, sys, stat, json, hashlib, tempfile, fcntl, re
+# -*- coding: utf-8 -*-
+"""Run locally or on the SSH host, with the workspace as the working directory."""
+import time, os, sys, stat, json, hashlib, tempfile, re
+from contextlib import contextmanager
 from pathlib import Path
 
+IS_WIN = os.name == 'nt'
+if IS_WIN:
+    import msvcrt
+else:
+    import fcntl
+
+for _stream in (sys.stdin, sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, 'reconfigure'):
+        try:
+            _stream.reconfigure(encoding='utf-8')
+        except Exception:
+            pass
+
 root = Path.cwd()
+root_resolved = root.resolve()
 digest = lambda data: hashlib.sha256(data).hexdigest()
-os.umask(0o077)
+if not IS_WIN:
+    os.umask(0o077)
 store = Path.home() / '.codex-remote-checkpoints' / digest(os.fsencode(root))
 skip = set('.git .hg .svn .venv venv node_modules __pycache__ .cache .codex-remote-checkpoints logs runs wandb .pytest_cache .tox'.split())
 extensions = set('py pyi sh bash zsh js jsx ts tsx vue svelte html css scss json jsonc toml yaml yml ini cfg xml urdf xacro launch srv msg action md rst txt ipynb c cc cpp h hpp cu cuh rs go java kt rb php lua sql cmake proto'.split())
 limit = 4 * 1024 ** 2
+
+def norm(p):
+    return p.as_posix() if isinstance(p, Path) else Path(p).as_posix()
+
+def is_link(p):
+    return p.is_symlink() or (hasattr(p, 'is_junction') and p.is_junction())
 
 def check(ok, reason):
     if not ok:
@@ -34,39 +57,122 @@ def load(key):
     return data
 
 def sync_dir(directory):
+    if IS_WIN or not hasattr(os, 'O_DIRECTORY'):
+        return
     fd = os.open(directory, os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
 
+def fsync_file(path):
+    with Path(path).open('r+b' if IS_WIN else 'rb') as f:
+        os.fsync(f.fileno())
+
+def unlink_file(path):
+    p = Path(path)
+    try:
+        p.unlink()
+    except PermissionError:
+        if IS_WIN:
+            os.chmod(p, stat.S_IREAD | stat.S_IWRITE)
+            p.unlink()
+        else:
+            raise
+
+def apply_mode(path, mode):
+    if IS_WIN:
+        os.chmod(path, stat.S_IREAD | (stat.S_IWRITE if (mode & 0o200) else 0))
+    else:
+        os.chmod(path, mode)
+
+def open_readonly(path):
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    return os.open(path, flags)
+
+@contextmanager
+def file_lock(path, timeout=120.0):
+    if IS_WIN:
+        with Path(path).open('a+b') as lock:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('等待快照锁超时')
+                    time.sleep(0.02)
+            try:
+                yield lock
+            finally:
+                try:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+    else:
+        with Path(path).open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield lock
+
 def write(dest, data, mode, durable=False):
-    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
-        try:
+    dest = Path(dest)
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
+            tmp_name = f.name
             f.write(data)
             f.flush()
-            os.fchmod(f.fileno(), mode)
+            if not IS_WIN and hasattr(os, 'fchmod'):
+                os.fchmod(f.fileno(), mode)
             if durable:
                 os.fsync(f.fileno())
-            os.replace(f.name, dest)
-            if durable:
-                sync_dir(dest.parent)
-        finally:
-            if os.path.exists(f.name):
-                os.unlink(f.name)
+        if IS_WIN:
+            if dest.exists():
+                try:
+                    if not (dest.stat().st_mode & stat.S_IWRITE):
+                        os.chmod(dest, stat.S_IREAD | stat.S_IWRITE)
+                except OSError:
+                    pass
+            for attempt in range(5):
+                try:
+                    os.replace(tmp_name, dest)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.01 * (2 ** attempt))
+            tmp_name = None
+            apply_mode(dest, mode)
+        else:
+            os.replace(tmp_name, dest)
+            tmp_name = None
+        if durable:
+            sync_dir(dest.parent)
+    finally:
+        if tmp_name and os.path.exists(tmp_name):
+            try:
+                unlink_file(tmp_name)
+            except OSError:
+                pass
 
 def included(p):
-    return (not p.is_absolute() and '..' not in p.parts and not skip.intersection(p.parts)
+    return (not p.is_absolute() and not p.drive and '..' not in p.parts and not skip.intersection(p.parts)
             and not p.name.startswith('.env') and (p.suffix.lower()[1:] in extensions
             or p.name in ('Makefile','Dockerfile','.gitignore','.editorconfig')))
 
 def fingerprint(st):
+    if IS_WIN:
+        return [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, getattr(st, 'st_birthtime_ns', st.st_ctime_ns)]
     return [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
 UNREADABLE = object()
 
 def inspect(p, capture=False, cache=None):
-    check(included(p) and p.parent.resolve() == root / p.parent, '路径异常 ' + str(p))
+    key = norm(p)
+    check(included(p) and p.parent.resolve() == root_resolved / p.parent, '路径异常 ' + key)
     try:
         st = p.lstat()
     except FileNotFoundError:
@@ -74,31 +180,31 @@ def inspect(p, capture=False, cache=None):
     if not stat.S_ISREG(st.st_mode) or st.st_size > limit or st.st_nlink != 1:
         if capture:
             return None
-        raise ValueError('文件类型或大小已改变 ' + str(p))
+        raise ValueError('文件类型或大小已改变 ' + key)
     stamp = fingerprint(st)
     if cache is not None:
         previous, updated = cache
-        hit = previous.get(str(p))
+        hit = previous.get(key)
         if (isinstance(hit, list) and len(hit) == 2 and hit[0] == stamp
                 and isinstance(hit[1], list) and len(hit[1]) == 2 and hit[1][1] == st.st_mode & 0o777
                 and isinstance(hit[1][0], str) and re.fullmatch('[0-9a-f]{64}',hit[1][0])
                 and (store / hit[1][0]).is_file()):
-            updated[str(p)] = hit
+            updated[key] = hit
             return hit[1]
     # Only tolerate source access failures. Store and restore errors must propagate.
     try:
-        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = open_readonly(p)
     except PermissionError:
         if capture:
             return UNREADABLE
         raise
     with os.fdopen(fd, 'rb') as f:
         data = f.read(limit + 1)
-        check(fingerprint(os.fstat(f.fileno())) == stamp, '读取期间文件已变化 ' + str(p))
-    check(len(data) == st.st_size and fingerprint(p.lstat()) == stamp, '扫描期间文件已变化 ' + str(p))
+        check(fingerprint(os.fstat(f.fileno())) == stamp, '读取期间文件已变化 ' + key)
+    check(len(data) == st.st_size and fingerprint(p.lstat()) == stamp, '扫描期间文件已变化 ' + key)
     entry = [save(data) if capture else digest(data), st.st_mode & 0o777]
     if cache is not None:
-        updated[str(p)] = [stamp, entry]
+        updated[key] = [stamp, entry]
     return entry
 
 DENIED_DIR = '无目录访问权限'
@@ -112,7 +218,7 @@ class Manifest(dict):
         super().__init__(data if self.legacy else data['files'])
 
 def manifest(files, skipped=None):
-    return save(json.dumps(dict(format=2, files=files, skipped=skipped or {}), sort_keys=True).encode())
+    return save(json.dumps(dict(format=2, files=files, skipped=skipped or {}), sort_keys=True).encode('utf-8'))
 
 def capture(incremental=False, quota=0):
     global remaining
@@ -134,49 +240,50 @@ def capture(incremental=False, quota=0):
         if isinstance(error, PermissionError) and error.filename:
             path = Path(error.filename)
             if path != Path('.'):
-                skipped[str(path)] = DENIED_DIR
+                skipped[norm(path)] = DENIED_DIR
                 return
         raise error
 
     for base, dirs, names in os.walk('.', onerror=walk_error):
         # A directory may allow listing names but deny traversal of its entries.
-        if not os.access(base, os.X_OK):
+        if not IS_WIN and not os.access(base, os.X_OK):
             check(base != '.', '无工作区根目录访问权限')
-            skipped[str(Path(base))] = DENIED_DIR
+            skipped[norm(Path(base))] = DENIED_DIR
             dirs.clear()
             continue
         for d in dirs[:]:
             path = Path(base) / d
             if included(path):
-                skipped[str(path)] = '同名目录'
-            if d in skip or path.is_symlink():
+                skipped[norm(path)] = '同名目录'
+            if d in skip or is_link(path):
                 dirs.remove(d)
                 if d not in skip:
-                    skipped[str(path)] = '链接目录'
+                    skipped[norm(path)] = '链接目录'
         for name in names:
             p = Path(base) / name
             if included(p):
+                key = norm(p)
                 entry = inspect(p, True, (previous, updated) if incremental else None)
                 if entry is UNREADABLE:
-                    skipped[str(p)] = '无读取权限'
+                    skipped[key] = '无读取权限'
                 elif entry:
-                    files[str(p)] = entry
-                    if incremental and previous.get(str(p)) is updated[str(p)]:
+                    files[key] = entry
+                    if incremental and previous.get(key) is updated[key]:
                         hits += 1
                 else:
-                    skipped[str(p)] = '超出大小限制、链接或特殊文件'
+                    skipped[key] = '超出大小限制、链接或特殊文件'
     key = manifest(files, skipped)
     if incremental:
-        write(cache, json.dumps([generation+1, updated]).encode(), 0o600)
+        write(cache, json.dumps([generation+1, updated]).encode('utf-8'), 0o600)
     stats = dict(files=len(files), skipped=len(skipped), reused=hits,
                  ms=round((time.monotonic()-start)*1000))
-    write(store/'stats.json', json.dumps(stats).encode(), 0o600)
+    write(store/'stats.json', json.dumps(stats).encode('utf-8'), 0o600)
     return key
 
 def excluded_path(name, skipped):
     if not skipped or name in skipped:
         return name in skipped
-    return any(skipped.get(str(parent)) in SKIPPED_TREES for parent in Path(name).parents)
+    return any(skipped.get(norm(parent)) in SKIPPED_TREES for parent in Path(name).parents)
 
 def differences(a, b):
     for name in sorted(a.keys() | b.keys()):
@@ -191,7 +298,7 @@ def omitted(a, b):
 
 def install(p, entry):
     if entry is None:
-        p.unlink()
+        unlink_file(p)
         sync_dir(p.parent)
     else:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -209,7 +316,7 @@ def summary(name, left, right):
             return dict(item, binary=True)
         if any(d.count(b'\n') > 100000 for d in data):
             return dict(item, large=True)
-        lines = [d.decode('utf8').splitlines(True) for d in data]
+        lines = [d.decode('utf-8').splitlines(True) for d in data]
     except UnicodeDecodeError:
         return dict(item, binary=True)
     a, b = lines
@@ -220,13 +327,13 @@ def changes(a, b):
     return [summary(n, a.get(n), b.get(n)) for n in differences(a, b)]
 
 def pair(paths, old, new):
-    return [manifest({str(p): mapping[p] for p in paths if mapping[p]}) for mapping in (old, new)]
+    return [manifest({norm(p): mapping[p] for p in paths if mapping[p]}) for mapping in (old, new)]
 
 def text_lines(entry):
     data = load(entry[0])
     check(b'\0' not in data, '二进制文件')
     check(data.count(b'\n') <= 100000, '行数过多，请在编辑器核对')
-    return data.decode('utf8').splitlines(True)
+    return data.decode('utf-8').splitlines(True)
 
 def merge(base, current, target):
     """Apply base -> target while retaining disjoint local edits."""
@@ -260,7 +367,7 @@ def merge(base, current, target):
         result.extend(original[cursor:start])
         result.extend(lines)
         previous, cursor = edit, end
-    data = ''.join(result + original[cursor:]).encode()
+    data = ''.join(result + original[cursor:]).encode('utf-8')
     check(len(data) <= limit, '合并结果过大')
     return [save(data), mode]
 
@@ -339,11 +446,11 @@ def pick(keys, selection):
         for n in sorted(set(selected),reverse=True):
             i,j,k,l = edits[n]
             original[i:j] = target[k:l]
-        data = ''.join(original).encode()
+        data = ''.join(original).encode('utf-8')
         check(len(data) <= limit, '所选代码块合并后文件过大')
         right[name] = [save(data),a[name][1]]
     # Preserve ambiguity for missing files in pre-0.8 snapshots.
-    result = manifest(right) if not b.legacy else save(json.dumps(right).encode())
+    result = manifest(right) if not b.legacy else save(json.dumps(right).encode('utf-8'))
     return prepare([[manifest(left),result]])
 
 
@@ -370,7 +477,7 @@ def prepare(steps, named=False):
     for name, sequence in sorted(paths.items()):
         check(not excluded_path(name, excluded), '跨轮快照缺失，无法恢复：' + name)
         p = Path(name)
-        check(str(p) == name, '无效文件路径')
+        check(norm(p) == name and '\\' not in name, '无效文件路径')
         base, target = sequence[0][0], sequence[-1][1]
         current = inspect(p, True)
         check(current == inspect(p), '文件在预览时已变化')
@@ -408,7 +515,7 @@ def prepare(steps, named=False):
                    unchanged=not reason and current == value, index=len(plan))
         rows.append(row)
         plan.append([name,base,current,target,value,bool(reason)])
-    return dict(count=len(rows),changes=rows,omitted=sorted(missing),ticket=save(json.dumps(plan).encode()))
+    return dict(count=len(rows),changes=rows,omitted=sorted(missing),ticket=save(json.dumps(plan).encode('utf-8')))
 
 def draft(args):
     token, index, uid = args
@@ -427,18 +534,23 @@ def draft(args):
 def staged(uid, remove=False):
     check(re.fullmatch('[a-f0-9]{32}',uid), '无效临时目录')
     directory = store / ('merge-' + uid)
-    check(not directory.is_symlink() and directory.is_dir(), '合并草稿已失效')
+    check(not is_link(directory) and directory.is_dir(), '合并草稿已失效')
     if remove:
         for p in directory.iterdir():
-            p.unlink()
+            unlink_file(p)
         directory.rmdir()
         return True
-    result, = directory.glob('result.*')
-    with os.fdopen(os.open(result, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f:
+    matches = list(directory.glob('result.*'))
+    if not matches and (directory / 'result').exists():
+        matches = [directory / 'result']
+    check(len(matches) == 1, '无效结果文件')
+    result = matches[0]
+    check(not is_link(result), '无效结果文件')
+    with os.fdopen(open_readonly(result), 'rb') as f:
         check(stat.S_ISREG(os.fstat(f.fileno()).st_mode), '无效结果文件')
         data = f.read(limit + 1)
     check(len(data) <= limit and b'\0' not in data, '无效合并结果或文件过大')
-    check(not re.search(r'^(<<<<<<<|=======|>>>>>>>|\|\|\|\|\|\|\|)( |$)',data.decode('utf8'),re.M),
+    check(not re.search(r'^(<<<<<<<|=======|>>>>>>>|\|\|\|\|\|\|\|)( |$)',data.decode('utf-8'),re.M),
           '合并结果中还有冲突标记')
     return save(data)
 
@@ -473,9 +585,9 @@ def resolve(token, action):
                     load(target[0])
                 changes.append((p,current,target))
         for p, current, target in changes:
-            check(inspect(p) == current, '文件已变化：' + str(p))
+            check(inspect(p) == current, '文件已变化：' + norm(p))
             install(p, target)
-    journal.unlink()
+    unlink_file(journal)
     sync_dir(store)
     return True
 
@@ -515,16 +627,15 @@ def commit(ticket, choices, strict=False, staged=False):
                   retained=pair(skipped, target, old) if skipped else None)
     if not changed:
         return result
-    rows = [[str(p), old[p], new[p]] for p in changed]
+    rows = [[norm(p), old[p], new[p]] for p in changed]
     for entry in (e for row in rows for e in row[1:] if e):
         load(entry[0])
-        with (store / entry[0]).open('rb') as f:
-            os.fsync(f.fileno())
+        fsync_file(store / entry[0])
     token = os.urandom(16).hex()
-    write(journal, json.dumps(dict(token=token, rows=rows)).encode(), 0o600, durable=True)
+    write(journal, json.dumps(dict(token=token, rows=rows)).encode('utf-8'), 0o600, durable=True)
     try:
         for p in changed:
-            check(inspect(p) == old[p], '文件已变化：' + str(p))
+            check(inspect(p) == old[p], '文件已变化：' + norm(p))
             install(p, new[p])
     except Exception:
         try:
@@ -549,13 +660,14 @@ def single(encoded, quota):
     global remaining
     if quota:
         remaining = quota * 1048576 - storage_bytes()
-    p = Path(bytes.fromhex(encoded).decode())
+    p = Path(bytes.fromhex(encoded).decode('utf-8'))
     if not included(p):
         return manifest({})
     entry = inspect(p, True)
+    key = norm(p)
     if entry is UNREADABLE or (entry is None and os.path.lexists(p)):
-        return manifest({}, {str(p): '无法记录文件'})
-    return manifest({str(p): entry} if entry else {})
+        return manifest({}, {key: '无法记录文件'})
+    return manifest({key: entry} if entry else {})
 
 def compose(baseline, operations, quota):
     global remaining
@@ -586,9 +698,10 @@ def compose(baseline, operations, quota):
 def main():
     for d in (store.parent, store):
         d.mkdir(mode=0o700, exist_ok=True)
-        check(not d.is_symlink() and d.owner() == Path.home().owner() and not (d.stat().st_mode & 0o077), '快照目录权限异常')
-    with (store/'lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        check(not is_link(d), '快照目录权限异常')
+        if not IS_WIN:
+            check(d.owner() == Path.home().owner() and not (d.stat().st_mode & 0o077), '快照目录权限异常')
+    with file_lock(store / 'lock'):
         op, steps = json.loads(sys.argv[1])
         if op == 'status':
             return status()
@@ -644,7 +757,7 @@ def main():
                 if row.get('binary'):
                     row['note'] = '二进制文件'
                     continue
-                a, b = (d.decode().splitlines(True) for d in content)
+                a, b = (d.decode('utf-8').splitlines(True) for d in content)
                 lines = list(itertools.islice(difflib.unified_diff(a,b,n=1),2,23))
                 row['lines'] = [line.rstrip('\r\n')[:240] for line in lines[:20]]
                 if len(lines)>20 or any(len(line)>240 for line in lines):
@@ -656,7 +769,7 @@ def main():
             return changes(*(Manifest(key) for key in steps))
         if op == 'diff':
             import base64
-            return [base64.b64encode(load(key)).decode() if key else '' for key in steps]
+            return [base64.b64encode(load(key)).decode('ascii') if key else '' for key in steps]
         if op == 'selected':
             return change(steps[0], True, steps[1])
         check(op in ('preview','apply'), '无效操作')

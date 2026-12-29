@@ -1086,7 +1086,7 @@
             读取、搜索和列目录无需确认。审批模式按项目记住。完全访问权限可选本次对话或始终允许，命令可以修改项目外的文件。
           </details>
           <button id="allow-ask" role="menuitemradio"><span>请求批准<small>每次执行命令和写入前询问</small></span></button>
-          <button id="allow-auto" role="menuitemradio"><span>帮我批准<small>仅自动批准 pwd、whoami、hostname 和常用 ls 命令</small></span></button>
+          <button id="allow-auto" role="menuitemradio"><span>帮我批准<small>仅自动批准 pwd、whoami、hostname、ls/dir/Get-Location/Get-ChildItem 等只读查询命令</small></span></button>
           <button id="allow-full" role="menuitemradio"><span>完全访问权限<small>前后台均免审批，可选本次对话或同项目全部对话</small></span></button>
           <button id="directRestore" role="menuitemcheckbox" aria-checked="false"><span>单击恢复检查点<small>此项目的回退和恢复跳过确认，仍检查文件冲突</small></span></button>
         </div>
@@ -2933,6 +2933,12 @@
       }
       window.addEventListener('message', ({data})=>receiveEvent(data))
       function receiveEvent({type,text,time}) {
+        if (type==='provider') {
+          if (text?.label) {
+            box.setAttribute('aria-label', '发送给 ' + text.label)
+          }
+          return
+        }
         if (type==='tasks') return taskList(text)
         if (type==='conversation') return activateConversation(text)
         if (type==='forgot') {

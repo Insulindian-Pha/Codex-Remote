@@ -4,8 +4,9 @@ const v = require('vscode'),
   path = require('node:path'),
   os = require('node:os'),
   fs = require('node:fs')
-const { randomUUID } = require('node:crypto'),
-  Client = require('./client')
+const { randomUUID } = require('node:crypto')
+const pkg = require('./package.json')
+const { getProvider, resolveProviderName } = require('./providers')
 const drop = require('./drop')
 const {manage, acknowledge} = require('./maintenance')
 const { track } = require('./trace')
@@ -13,8 +14,48 @@ const conflicts = require('./conflicts')
 const tree = require('./tree')
 const {route, showChanges, publishReview, diff, inputFor} = require('./versions')
 const { Checkpoints, plan } = require('./checkpoints')
-const { remote, host, snapshot, waitForRoot } = require('./remote')
+const remoteMod = require('./remote')
+const { remote, host, snapshot, waitForRoot } = remoteMod
 const { History, transcript, generatedImage } = require('./history')
+
+function uriKey(u) {
+  if (!u) return ''
+  if (typeof projectUri.normalizeUriKey === 'function') {
+    try {
+      return projectUri.normalizeUriKey(u)
+    } catch {}
+  }
+  return typeof u === 'string' ? u : u.toString()
+}
+
+function displayPath(u) {
+  if (!u) return ''
+  if (u.scheme === 'file' && process.platform === 'win32' && u.fsPath) return u.fsPath
+  return u.path || ''
+}
+
+function getDoctorCommand(uri) {
+  if (typeof remoteMod.doctorCommand === 'function') {
+    try {
+      const cmd = remoteMod.doctorCommand(uri)
+      if (typeof cmd === 'string' && cmd.trim()) return cmd
+    } catch {}
+  }
+  if (uri?.scheme === 'file' && process.platform === 'win32') {
+    return '$env:COMPUTERNAME; whoami; (Get-Location).Path; if (Get-Command conda -ErrorAction SilentlyContinue) { conda env list }'
+  }
+  return 'hostname && whoami && pwd && { if command -v conda >/dev/null; then conda env list; fi; }'
+}
+
+function getPromptContext(uri) {
+  if (typeof remoteMod.toolPromptContext === 'function') {
+    try {
+      return remoteMod.toolPromptContext(uri)
+    } catch {}
+  }
+  return undefined
+}
+
 class Chat {
   constructor(ctx) {
     this.mode = 'ask'
@@ -25,6 +66,10 @@ class Chat {
     this.checkpoints = new Checkpoints(this.state)
     this.history = new History(this.state)
     this.restoreMode()
+  }
+  activeProvider() {
+    const cfg = v.workspace.getConfiguration('remoteBridge')
+    return getProvider(resolveProviderName(cfg))
   }
   rows(workspace) {
     const groups = this.checkpoints.conversations(workspace, this.history.list(workspace))
@@ -101,7 +146,7 @@ class Chat {
     }
     if (!this.task) return this.applyMode(mode)
     for (const task of this.task.manager.tasks.values()) {
-      if (task.uri?.toString() !== info.workspace || task.readonly) continue
+      if (uriKey(task.uri) !== uriKey(info.workspace) || task.readonly) continue
       task.chat.applyMode(mode)
     }
   }
@@ -244,6 +289,8 @@ class Chat {
       if (this.pendingApproval) this.post('approvalRequest', this.pendingApproval.data)
       this.post('directRestore', this.directRestore(projectUri(v)?.toString()))
       this.loaded = true
+      const provider = this.session?.provider || this.activeProvider()
+      this.post('provider', { id: provider.id, label: provider.label, capabilities: provider.capabilities })
       this.showHost()
       this.showHome()
       this.post('mode', this.mode)
@@ -265,7 +312,7 @@ class Chat {
     if (m.type === 'settings')
       v.commands.executeCommand(
         'workbench.action.openSettings',
-        '@ext:local-dev.codex-remote-bridge',
+        '@ext:' + pkg.publisher + '.' + pkg.name,
       )
     if (m.type === 'model' && !this.busy) this.pickModel()
     if (m.type === 'selectModel' && !this.busy) {
@@ -290,9 +337,8 @@ class Chat {
       const s = this.session
       this.busy = true
       try {
-        await s.client.request('thread/goal/set', {
-          threadId: s.threadId, origin: 'user', status: 'paused',
-        })
+        const provider = s.provider || this.activeProvider()
+        await provider.setGoal(s.client, { threadId: s.threadId, status: 'paused' })
         if (this.session === s) {
           s.goalActive = false
           this.post('taskMode', m.next === 'plan' ? 'plan' : '')
@@ -310,8 +356,9 @@ class Chat {
       if (s?.turn) {
         s.cancelled = true
         if (s.job) remote('stop', s.job).catch(() => {})
-        s.client
-          .request('turn/interrupt', { threadId: s.threadId, turnId: s.turn })
+        const provider = s.provider || this.activeProvider()
+        provider
+          .interruptTurn(s.client, { threadId: s.threadId, turnId: s.turn })
           .catch(() => {
             if (this.session === s) this.close()
           })
@@ -397,21 +444,10 @@ class Chat {
       }
       if (this.session !== s) return
       if (!s.catalog) {
-        const r = await s.client.request('model/list', { limit: 100 })
+        const provider = s.provider || this.activeProvider()
+        const items = await provider.listModels(s.client)
         if (this.session !== s) return
-        s.catalog = r.data
-          .filter((x) => !x.hidden)
-          .map((x) => ({
-            id: x.model,
-            label: x.displayName || x.model,
-            default: x.defaultReasoningEffort || null,
-            levels: x.supportedReasoningEfforts.map((o) => o.reasoningEffort),
-            recommended: x.isDefault,
-            fastTier: x.serviceTiers?.find(t => ['priority', 'fast'].includes(t.id))?.id
-              ?? (x.additionalSpeedTiers?.includes('fast') ? 'priority' : null),
-            defaultTier: x.defaultServiceTier,
-          }))
-        for (const m of s.catalog) if (!m.levels.length) m.levels = [m.default]
+        s.catalog = items
       }
       if (!s.catalog.length) throw Error('Codex 未返回可选模型')
       this.post('catalog', {
@@ -472,9 +508,11 @@ class Chat {
     this.clearQuestion()
     if (!s.turn) return this.ask(value, '', [], true)
     try {
-      await s.client.request('turn/steer', {
-        threadId:s.threadId, expectedTurnId:turn,
-        input:[{type:'text',text:value,text_elements:[]}],
+      const provider = s.provider || this.activeProvider()
+      await provider.steerTurn(s.client, {
+        threadId: s.threadId,
+        expectedTurnId: turn,
+        text: value,
       })
       if (this.session === s) this.post('choiceSent',value)
     } catch (e) {
@@ -487,14 +525,15 @@ class Chat {
   showHost() {
     const u = projectUri(v)
     const folders = projectUri.folders(v)
+    const matched = u && folders.find((f) => uriKey(f.uri) === uriKey(u))
     this.post('projectPicker', folders.length > 1 && u && !this.task?.tree
-      ? {name: folders.find(f => f.uri.toString() === u.toString()).name, location: host(u) + ' · ' + u.path}
+      ? {name: matched?.name || path.basename(displayPath(u)), location: host(u) + ' · ' + displayPath(u)}
       : null)
     this.post(
       'host',
-      projectUri(v)
-        ? host(u) + ' · ' + u.path
-        : '请打开本机或 SSH 文件夹',
+      u
+        ? host(u) + ' · ' + displayPath(u)
+        : '请打开本机、WSL 或 SSH 文件夹',
     )
   }
   post(type, text) {
@@ -551,7 +590,7 @@ class Chat {
     try {
       return await snapshot(workspace,operation,steps)
     } catch (e) {
-      throw Error(e.message + '。若写入中断，请运行 Codex Remote: 管理检查点')
+      throw Error(e.message + '。若写入中断，请运行 Codex & AGY Remote: 管理检查点')
     }
   }
   async undoRestore(id) {
@@ -794,7 +833,7 @@ class Chat {
       if (this.session === current && forkAfter) this.post('forkReady',length)
       if (this.session === current) followup = input
     } catch (e) {
-      this.post('error','检查点：' + e.message + (this.session !== s ? '。文件可能已写入，请运行 Codex Remote: 管理检查点' : ''))
+      this.post('error','检查点：' + e.message + (this.session !== s ? '。文件可能已写入，请运行 Codex & AGY Remote: 管理检查点' : ''))
     } finally {
       if (next) this.disposeSession(next)
       this.switching = this.busy = false
@@ -842,17 +881,17 @@ class Chat {
     const uri = projectUri(v)
     if (
       this.session !== (staging || s) ||
-      !projectUri(v) ||
-      info.workspace !== uri.toString() ||
-      info.rootPath !== uri.path ||
-      (s.workspace && s.workspace !== info.workspace)
+      !uri ||
+      uriKey(info.workspace) !== uriKey(uri) ||
+      (info.rootPath !== uri.path && info.rootPath !== uri.fsPath) ||
+      (s.workspace && uriKey(s.workspace) !== uriKey(info.workspace))
     )
       throw Error('工作区不匹配')
     s.workspace = info.workspace
     s.rootPath = info.rootPath
     const cfg = v.workspace.getConfiguration('remoteBridge')
-    const bin = cfg.inspect('codexPath')?.globalValue || 'codex'
-    const node = cfg.inspect('nodePath')?.globalValue || 'node'
+    const provider = (s.provider = this.activeProvider())
+    const promptContext = getPromptContext(uri)
     const invoke = async (name, args, turn, authorize) => {
       await waitForRoot(this.task,()=>this.session===s && !s.cancelled && s.turn===turn)
       if (
@@ -882,68 +921,71 @@ class Chat {
     const cwd = path.join(s.dir, 'empty')
     if (!s.recover) fs.mkdirSync(cwd)
     const pendingUsage = new Map()
-    const client = (...args) => this.task ? this.task.manager.background.client(this.task,s,...args) : new Client(...args)
-    const c = (s.client = client(
-      bin,
-      node,
+    const onEvent = (method, p) => {
+      if (method === 'thread/tokenUsage/updated') {
+        if (!s.threadId) pendingUsage.set(p.threadId, p.tokenUsage)
+        else if (s.threadId === p.threadId) {
+          s.usage = p.tokenUsage
+          if (this.session === s) this.post('usage', s.usage)
+        }
+        return
+      }
+      if (this.session !== s) return
+      if (method === 'exit') {
+        this.post('error', p.message)
+        this.close()
+        return
+      }
+      if (method === 'thread/goal/updated' || method === 'thread/goal/cleared')
+        this.syncGoal(s, p.goal)
+      if (method === 'item/plan/delta') this.post('delta', p.delta)
+      if (method === 'item/agentMessage/delta') this.post('delta', p.delta)
+      if (method === 'item/completed' && p.item?.type === 'imageGeneration') {
+        const image = generatedImage(p.item)
+        this.post(image.type, image.text)
+      }
+      if (method === 'item/completed' && ['agentMessage', 'plan'].includes(p.item?.type))
+        {
+          this.post('end', p.item.text)
+          if (p.item.type === 'agentMessage') this.offerChoices(s,p.item.text || '')
+        }
+      if (method === 'bridge/error') this.post('error', p.message)
+      if (method === 'error') this.post('error', p.error?.message)
+      if (method === 'turn/started') {
+        this.clearQuestion()
+        s.cancelled = false
+        s.turn = p.turn.id
+        if (this.task) this.task.inTurn=true
+        if (!this.busy) {
+          this.busy = true
+          this.post('loading', provider.label + ' 正在继续执行目标…')
+        }
+      }
+      if (method === 'turn/completed') {
+        if (this.question?.resolve || s.cancelled) this.clearQuestion()
+        this.finishApproval(this.pendingApproval?.data.id)
+        s.turn = null
+        if (p.turn.error) this.post('error', p.turn.error.message)
+        const finish=()=>this.checkpoints.finish(this,s,p.turn.id)
+        const done = this.task && s.before && !s.operations?.length && !this.task.sharing
+          ? this.task.manager.operations.run(this.task,null,()=>this.session===s,finish) : finish()
+        done.catch(e=>this.post('error',e.message)).finally(() => {
+          if (this.session !== s || s.turn) return
+          this.busy = false
+          this.post('idle', '等待输入')
+        })
+      }
+    }
+    const c = (s.client = provider.createClient({
+      task: this.task,
+      session: s,
+      registry: this.task?.manager?.background,
+      config: cfg,
       cwd,
-      (method, p) => {
-        if (method === 'thread/tokenUsage/updated') {
-          if (!s.threadId) pendingUsage.set(p.threadId, p.tokenUsage)
-          else if (s.threadId === p.threadId) {
-            s.usage = p.tokenUsage
-            if (this.session === s) this.post('usage', s.usage)
-          }
-          return
-        }
-        if (this.session !== s) return
-        if (method === 'exit') {
-          this.post('error', p.message)
-          this.close()
-          return
-        }
-        if (method === 'thread/goal/updated' || method === 'thread/goal/cleared')
-          this.syncGoal(s, p.goal)
-        if (method === 'item/plan/delta') this.post('delta', p.delta)
-        if (method === 'item/agentMessage/delta') this.post('delta', p.delta)
-        if (method === 'item/completed' && p.item?.type === 'imageGeneration') {
-          const image = generatedImage(p.item)
-          this.post(image.type, image.text)
-        }
-        if (method === 'item/completed' && ['agentMessage', 'plan'].includes(p.item?.type))
-          {
-            this.post('end', p.item.text)
-            if (p.item.type === 'agentMessage') this.offerChoices(s,p.item.text || '')
-          }
-        if (method === 'bridge/error') this.post('error', p.message)
-        if (method === 'error') this.post('error', p.error?.message)
-        if (method === 'turn/started') {
-          this.clearQuestion()
-          s.cancelled = false
-          s.turn = p.turn.id
-          if (this.task) this.task.inTurn=true
-          if (!this.busy) {
-            this.busy = true
-            this.post('loading', 'Codex 正在继续执行目标…')
-          }
-        }
-        if (method === 'turn/completed') {
-          if (this.question?.resolve || s.cancelled) this.clearQuestion()
-          this.finishApproval(this.pendingApproval?.data.id)
-          s.turn = null
-          if (p.turn.error) this.post('error', p.turn.error.message)
-          const finish=()=>this.checkpoints.finish(this,s,p.turn.id)
-          const done = this.task && s.before && !s.operations?.length && !this.task.sharing
-            ? this.task.manager.operations.run(this.task,null,()=>this.session===s,finish) : finish()
-          done.catch(e=>this.post('error',e.message)).finally(() => {
-            if (this.session !== s || s.turn) return
-            this.busy = false
-            this.post('idle', '等待输入')
-          })
-        }
-      },
+      onEvent,
       invoke,
-    ))
+      promptContext,
+    }))
     c.askQuestions = async ({ turnId, questions }) => {
       const answers = Object.create(null)
       const current = () => this.session === s && s.turn === turnId && !s.cancelled
@@ -969,27 +1011,28 @@ class Chat {
       }
       return answers
     }
-    s.threadId = await c.start(s.resumeId, s.forkThrough, uri)
+    s.threadId = await c.start(s.resumeId, s.forkThrough, uri, promptContext)
     if (!s.recover && this.sessionFull && !staging) c.setSessionFull?.(true)
     s.usage = pendingUsage.get(s.threadId) || s.usage
     pendingUsage.clear()
     if (this.session === s) this.post('usage', s.usage)
     this.checkpoints.load(s)
-    if (s.resumeId || s.recover) {
-      const result = await c.request('thread/goal/get', { threadId: s.threadId })
+    if ((s.resumeId || s.recover) && provider.capabilities.supportsGoals) {
+      const result = await provider.getGoal(c, s.threadId)
       if (staging) s.goalActive = result.goal?.status === 'active'
       else this.syncGoal(s, result.goal)
     }
     s.ready = true
-    if (this.session === s)
+    if (this.session === s) {
+      this.post('provider', { id: provider.id, label: provider.label, capabilities: provider.capabilities })
       this.post('fastMode', ['priority', 'fast'].includes(s.options?.serviceTier ?? c.selection.serviceTier))
-    if (this.session === s)
       this.post(
         'model',
         s.options
           ? [s.options.model, s.options.effort].filter(Boolean).join(' · ')
           : c.label,
       )
+    }
   }
   async doctor() {
     this.busy = true
@@ -1004,6 +1047,7 @@ class Chat {
         },
       )
     try {
+      const uri = projectUri(v)
       const { workspace } = await remote('info')
       const list = await call({
         name: 'remote_list',
@@ -1018,7 +1062,7 @@ class Chat {
       )
       const r = await call({
         name: 'remote_run',
-        args: { command: 'hostname && whoami && pwd && { if command -v conda >/dev/null; then conda env list; fi; }' },
+        args: { command: getDoctorCommand(uri) },
         id,
         workspace,
       })
@@ -1071,11 +1115,11 @@ class Chat {
       if (s !== this.session) return
       const active = v.window.activeTextEditor?.document.uri
       const file =
-        active && v.workspace.getWorkspaceFolder(active)?.uri.toString() === s.workspace
+        active && uriKey(v.workspace.getWorkspaceFolder(active)?.uri) === uriKey(s.workspace)
           ? v.workspace.asRelativePath(active, false)
           : null
       if (
-        s.workspace !== (await remote('info')).workspace ||
+        uriKey(s.workspace) !== uriKey((await remote('info')).workspace) ||
         this.session !== s
       )
         throw Error('项目已变更')
@@ -1108,25 +1152,22 @@ class Chat {
         if (this.session !== s) return
         this.post('loading','正在处理…')
       }
-      if (taskMode === 'goal' && !s.goalActive) {
-        const result = await s.client.request('thread/goal/set', {
-          threadId: s.threadId, origin: 'user', status: 'active', objective: text.trim(),
+      const provider = s.provider || this.activeProvider()
+      if (taskMode === 'goal' && !s.goalActive && provider.capabilities.supportsGoals) {
+        const result = await provider.setGoal(s.client, {
+          threadId: s.threadId,
+          status: 'active',
+          objective: text.trim(),
         })
         if (this.session !== s) return
         this.syncGoal(s, result.goal)
       }
       const selection = s.options || s.client.selection
-      const started = await s.client.request('turn/start', {
-        collaborationMode: {
-          mode: taskMode === 'plan' ? 'plan' : 'default',
-          settings: {
-            model: selection.model,
-            reasoning_effort: selection.effort ?? null,
-            developer_instructions: null,
-          },
-        },
+      const started = await provider.startTurn(s.client, {
         threadId: s.threadId,
-        ...s.options,
+        taskMode,
+        options: s.options,
+        selection,
         input: [
           {
             type: 'text',
@@ -1136,7 +1177,7 @@ class Chat {
                 : '') + text,
             text_elements: [],
           },
-          ...images.map(url => ({ type: 'image', url })),
+          ...images.map((url) => ({ type: 'image', url })),
         ],
       })
       if (snippets.length && started?.turn?.id)
