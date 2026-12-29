@@ -1,6 +1,9 @@
 'use strict'
 
-// One selection per extension host. Editor changes never redirect an existing chat.
+// A task keeps its own root across awaits, timers and child process events.
+const context = new (require('node:async_hooks').AsyncLocalStorage)()
+projectUri.run = (task, fn) => context.run(task, fn)
+projectUri.task = () => context.getStore()
 let selected
 function folders(v) {
   if (!v.workspace.isTrusted) return []
@@ -11,6 +14,9 @@ function folders(v) {
 }
 function projectUri(v) {
   const available = folders(v)
+  const task = context.getStore()
+  if (task) return !task.removed && available.some(f => f.uri.toString() === task.base?.toString())
+    ? task.uri : undefined
   if (available.length <= 1) return available[0]?.uri
   if (!selected) {
     const editor = v.window.activeTextEditor?.document.uri

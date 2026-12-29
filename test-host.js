@@ -37,6 +37,8 @@ exports.run = async function () {
     assert.ok(commands.includes(name),name)
   const cfg = vscode.workspace.getConfiguration('remoteBridge')
   assert.equal(cfg.get('checkpoints'),true)
+  assert.equal(cfg.get('background'),true)
+  assert.equal(cfg.get('maxParallel'),3)
   assert.equal(cfg.get('incrementalSnapshots'),false)
   assert.equal(cfg.get('snapshotLimitMiB'),0)
   // Extension test windows may use an in-memory globalState. Observe the
@@ -46,7 +48,7 @@ exports.run = async function () {
   let loaded
   History.prototype.list = function (project) {
     const rows = list.call(this, project)
-    if (project === workspace) loaded = {rows,state:this.state}
+    if (project === initial.workspace) loaded = {rows:list.call(this,workspace),state:this.state}
     return rows
   }
   try {

@@ -299,7 +299,9 @@ const call = (name, args, mode) =>
     }})
     Module._load = load
     let send, decision = {allow:false, direct:true}, cards = 0
-    chat.resolveWebviewView({webview:{onDidReceiveMessage(fn) { send = fn }}, onDidDispose(){}})
+    const manager = chat
+    chat = manager.active.chat
+    send = m=>manager.receive({...m,sessionId:manager.active.id})
     chat.post = (type,text) => {
       events.push({type,text})
       if (type === 'approvalRequest') {
@@ -308,6 +310,64 @@ const call = (name, args, mode) =>
         if (!decision.defer) send({type:'approvalDecision', id:text.id, ...decision})
       }
     }
+    const backgroundChat=manager.create(vscode.workspace.workspaceFolders[0].uri)
+    backgroundChat.chat.busy=true
+    const tracked=backgroundChat.chat.session={before:await snap(),scanOptions:[0,0],operations:[]}
+    vscode.window.showWarningMessage=async ()=>'始终允许此项目'
+    await send({type:'mode',mode:'full'})
+    const runBackground=(name,args)=>backgroundChat.run(()=>backgroundChat.chat.runTool({
+      workspace:base,id:'full-background',name,args,
+    }))
+    const originalCommand=vscode.commands.executeCommand
+    vscode.commands.executeCommand=async()=>assert.fail('unexpected diff under full access')
+    assert.equal(await runBackground('remote_write',{path:'test.py',content:'approved background write'}),'已保存')
+    assert.equal(fs.readFileSync(file,'utf8'),'approved background write')
+    assert.equal((await runBackground('remote_run',{command:'printf background'})).output,'background')
+    const peer=manager.create(backgroundChat.uri)
+    peer.chat.session={}
+    const other=(name,args)=>peer.run(()=>peer.chat.runTool({name,args,workspace:base,id:'peer'}))
+    await other('remote_read',{path:'test.py'})
+    let release, entered
+    const gate=new Promise(resolve=>{release=resolve})
+    const ready=new Promise(resolve=>{entered=resolve})
+    const apply=vscode.workspace.applyEdit
+    vscode.workspace.applyEdit=async edit=>{
+      if(edit.text==='first writer') { entered(); await gate }
+      return apply(edit)
+    }
+    const writing=runBackground('remote_write',{path:'test.py',content:'first writer'})
+    await ready
+    const competing=assert.rejects(other('remote_write',{path:'./test.py',content:'second writer'}),/已变动/)
+    await other('remote_write',{path:'other.py',content:'independent'})
+    assert.ok(peer.writer)
+    assert.equal((await other('remote_run',{command:'pwd'})).output.trim(),base)
+    const shell=other('remote_run',{command:'printf done'})
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(manager.operations.pending.size,2)
+    release()
+    await Promise.all([writing,competing,shell])
+    vscode.workspace.applyEdit=apply
+    await assert.rejects(other('remote_write',{path:'test.py',content:'obsolete'}),/重新读取/)
+    const compose=()=>snap('compose',[tracked.before,tracked.operations,0])
+    const own=await compose()
+    await snap('apply',[[own.after,own.before]])
+    assert.ok(!fs.existsSync(file))
+    assert.equal(fs.readFileSync(base+'/other.py','utf8'),'independent')
+    fs.writeFileSync(file,'intervening')
+    await runBackground('remote_read',{path:'test.py'})
+    await runBackground('remote_write',{path:'test.py',content:'final'})
+    assert.deepEqual((await compose()).omitted,['test.py'])
+    fs.unlinkSync(base+'/other.py')
+    fs.unlinkSync(file)
+    peer.chat.session=null
+    manager.remove(peer)
+    console.log('Independent file writes, queued conflicts, shell barrier and isolated undo passed')
+    vscode.commands.executeCommand=originalCommand
+    vscode.window.showWarningMessage=async()=>assert.fail('unexpected modal')
+    await send({type:'mode',mode:'ask'})
+    backgroundChat.chat.session=null
+    manager.remove(backgroundChat)
+    console.log('Shared background conversation wrote files and ran commands without approval or diff')
     const wait = async fn => {
       for(let i=0;i<200;i++){
         if(fn()) return

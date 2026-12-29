@@ -156,6 +156,30 @@ page = page.replace('</body>', r"""<script nonce="NONCE">
     check(el('versionBody').scrollWidth<=el('versionBody').clientWidth,'panel overflow')
     click('versionBody','预览合入 (1)')
     check(JSON.stringify(outbox.at(-1).selection)==='[[0,[0]]]' && el('versionPanel').hidden,'selected one hunk')
+    send('conversation',{id:'A',events:[{type:'user',text:'First question'},{type:'delta',text:'partial answer'}],busy:true})
+    send('tasks',[{id:'A',title:'First question',project:'project',active:true,running:true,state:'运行中',started:Date.now()},
+      {id:'B',title:'Second question',project:'other',unread:true,state:'等待审批'}])
+    check(!el('fresh').disabled && !el('recent').disabled,'switch during generation')
+    check(el('taskRows').querySelector('.unread').textContent.includes('Second question'),'unread')
+    el('prompt').textContent='draft one'
+    el('taskRows').querySelectorAll('.openTask')[1].click()
+    check(outbox.at(-1).id==='B' && outbox.at(-1).sessionId==='A','scoped selection')
+    send('conversation',{id:'B',events:[{type:'user',text:'Second question'},{type:'end',text:'reply B'},{type:'idle'}],busy:false})
+    check(!el('history').textContent.includes('First question') && !el('prompt').textContent,'isolated UI')
+    el('prompt').textContent='draft two'
+    send('conversation',{id:'A',events:[{type:'user',text:'First question'},{type:'end',text:'reply A'},{type:'idle'}],busy:false})
+    check(el('prompt').textContent==='draft one' && el('history').textContent.includes('reply A'),'restore draft and answer')
+    check(el('taskbar').scrollWidth<=el('taskbar').clientWidth+1,'task row overflow')
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+    send('generatedImage',png)
+    const picture = document.querySelector('.generated img')
+    check(picture.src===png,'live generated image')
+    picture.click()
+    check(el('preview').open && el('preview').querySelector('img').src===png,'preview')
+    el('preview').click()
+    check(!el('preview').open,'close preview')
+    send('replay',[{type:'generatedImage',text:png},{type:'generatedImage',text:png}])
+    check(document.querySelectorAll('.generated img').length===2,'replay images')
     document.body.dataset.width=innerWidth
     document.body.dataset.result='passed'
   } catch(e) { document.body.dataset.result='failed '+e.message }

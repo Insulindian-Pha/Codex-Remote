@@ -53,3 +53,14 @@ const events = [],
     'Trace event ordering, terminal color cleanup, denial and failure passed',
   )
 })()
+
+const { transcript } = require('./local/history')
+const image = {type:'imageGeneration',status:'completed',result:'iVBORw0KGgo='}
+assert.deepEqual(transcript([{items:[image,{type:'agentMessage',text:'done'},image]}]),[
+  {type:'generatedImage',text:'data:image/png;base64,iVBORw0KGgo='},
+  {type:'end',text:'done'},
+  {type:'generatedImage',text:'data:image/png;base64,iVBORw0KGgo='},
+])
+for (const item of [{...image,status:'failed'},{...image,result:'https://example.com/test.png'},
+  {type:'imageGeneration',fileId:'file',savedPath:'/tmp/test.png'}])
+  assert.equal(transcript([{items:[item]}])[0].type,'error')

@@ -64,6 +64,16 @@ class History {
     ])
   }
 }
+// App Server returns raw base64 for generated images. Never open paths from messages.
+function generatedImage(item) {
+  if (item.failure || item.status === 'failed') return {type:'error',text:'图片生成失败'}
+  const data = typeof item.result === 'string' ? item.result : ''
+  const mime = data.startsWith('iVBORw0KGgo') ? 'png' : data.startsWith('/9j/') ? 'jpeg' :
+    data.startsWith('R0lGOD') ? 'gif' : data.startsWith('UklGR') ? 'webp' : null
+  if (mime && /^[A-Za-z0-9+/]+={0,2}$/.test(data))
+    return {type:'generatedImage',text:'data:image/'+mime+';base64,'+data}
+  return {type:'error',text:'未收到可预览的图片数据' + (item.savedPath ? '，本机路径为 '+item.savedPath : '')}
+}
 function transcript(turns) {
   const out = []
   for (const turn of turns) {
@@ -78,6 +88,8 @@ function transcript(turns) {
         if (text) out.push({ type: 'user', text })
       } else if (['agentMessage', 'plan'].includes(item.type) && item.text)
         out.push({ type: 'end', text: item.text })
+      else if (item.type === 'imageGeneration')
+        out.push(generatedImage(item))
       else if (
         item.type === 'dynamicToolCall' &&
         item.tool?.startsWith('remote_')
@@ -110,4 +122,4 @@ function overview(turn) {
     state:({failed:'失败',interrupted:'已中断'})[turn.status],
     time:turn.completedAt ? turn.completedAt*1000 : undefined}
 }
-module.exports = { indexKey, History, transcript, overview }
+module.exports = { indexKey, History, transcript, overview, generatedImage }

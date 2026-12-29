@@ -18,6 +18,7 @@ const v = {
   ThemeIcon: class {},
   workspace: {
     isTrusted: true,
+    getConfiguration:()=>({get:(key,d)=>d}),
     fs: { stat: async () => ({ type: 2 }) },
     workspaceFolders: [{ uri }],
     onDidChangeWorkspaceFolders(fn) {
@@ -64,19 +65,33 @@ const memento = data => ({
     globalState: memento(history),
   })
   Module._load = load
+  const {waitForRoot}=require('./local/remote')
+  let probes=0
+  const stat=v.workspace.fs.stat
+  v.workspace.fs.stat=async()=>{
+    if (++probes===1) throw Object.assign(Error('SSH disconnected'),{code:'Unavailable'})
+    return {type:2}
+  }
+  const task=chat.active
+  await task.run(()=>waitForRoot(task,()=>true))
+  assert.equal(probes,2)
+  assert.equal(task.offline,false)
+  v.workspace.fs.stat=stat
   const messages = []
-  chat.resolveWebviewView({
+  const manager = chat
+  manager.resolveWebviewView({
     visible: true,
     webview: {
       onDidReceiveMessage(fn) {
-        send = fn
+        send = m=>fn({...m,sessionId:manager.active.id})
       },
       postMessage(m) {
-        messages.push(m)
+        if (!['tasks','conversation'].includes(m.type)) messages.push(m)
       },
     },
     onDidDispose() {},
   })
+  chat = manager.active.chat
   send({ type: 'ready' })
   const recent = messages.find((m) => m.type === 'recents').text
   assert.equal(recent.total, 4)
@@ -119,44 +134,61 @@ const memento = data => ({
   await chat.selectMode('full')
   assert.equal(chat.mode, 'full')
   send({ type: 'new' })
+  chat = manager.active.chat
   assert.equal(chat.mode, 'ask')
   await chat.selectMode('auto')
   assert.equal(chat.mode, 'auto')
   send({type:'new'})
+  chat = manager.active.chat
   assert.equal(chat.mode,'auto')
   change()
+  chat = manager.active.chat
   assert.equal(chat.mode,'auto')
   decision = '始终允许此项目'
   await chat.selectMode('full')
   send({type:'new'})
+  chat = manager.active.chat
   assert.equal(chat.mode,'full')
   const otherUri = {...uri, path:'/other', toString:()=> 'another-project'}
   v.workspace.workspaceFolders = [{uri,name:'demo'},{uri:otherUri,name:'other'}]
   change()
+  chat = manager.active.chat
   v.window.showQuickPick = async options => options[1]
   await send({type:'switchProject'})
+  chat = manager.active.chat
   assert.equal(chat.mode,'ask')
   assert.equal(chat.modeWorkspace,'another-project')
   assert.equal(messages.filter(m=>m.type==='projectPicker').at(-1).text.name,'other')
   v.window.showQuickPick = async options => options[0]
   await send({type:'switchProject'})
+  chat = manager.active.chat
   assert.equal(chat.mode,'full')
   v.workspace.workspaceFolders = [{uri:otherUri}]
   change()
+  chat = manager.active.chat
   assert.equal(chat.mode,'ask')
   v.workspace.workspaceFolders = [{uri}]
   change()
+  chat = manager.active.chat
   assert.equal(chat.mode,'full')
   await chat.selectMode('ask')
   send({type:'new'})
+  chat = manager.active.chat
   assert.equal(chat.mode, 'ask')
   const pending = chat.selectMode('full')
   send({ type: 'new' })
+  chat = manager.active.chat
   await pending
   assert.equal(chat.mode, 'ask')
   chat.busy = true
+  decision = undefined
   await chat.selectMode('full')
   assert.equal(chat.mode, 'ask')
+  decision = '允许本次对话'
+  await chat.selectMode('full')
+  assert.equal(chat.mode, 'full')
+  assert.equal(savedModes.get('approvalMode.v1.demo'),'ask')
+  await chat.selectMode('ask')
   const request = () => chat.runTool({
     id: 'job', name: 'remote_run', workspace: 'demo',
     args: { command: 'pwd', reason: '查看当前目录' },
@@ -166,6 +198,12 @@ const memento = data => ({
   assert.equal(first.type, 'approvalRequest')
   assert.equal(first.text.detail, 'pwd')
   assert.equal(first.text.reason, '查看当前目录')
+  const originalTask=manager.active
+  await send({type:'new'})
+  await send({type:'approvalDecision',id:first.text.id,allow:true})
+  assert.equal(originalTask.chat.pendingApproval.data.id,first.text.id)
+  await send({type:'selectTask',id:originalTask.id})
+  assert.equal(messages.filter(m=>m.type==='approvalRequest').at(-1).text.id,first.text.id)
   send({type: 'approvalDecision', id: first.text.id, allow: false})
   await assert.rejects(rejected, /用户拒绝/)
   const allowed = request()
@@ -190,6 +228,29 @@ const memento = data => ({
     send({type:'approvalDecision',id:chat.pendingApproval.data.id, allow:false})
     await assert.rejects(other, /用户拒绝/)
   }
+  chat.session={}
+  const waiting=assert.rejects(request(),/mock terminal reached/)
+  assert.ok(chat.pendingApproval)
+  await send({type:'new'})
+  decision='允许本次对话'
+  await send({type:'mode',mode:'full'})
+  assert.ok(chat.pendingApproval,'one conversation cannot authorize another')
+  decision='始终允许此项目'
+  const separate=manager.create({...uri,toString:()=>'another-project'})
+  const checkpoint=manager.create(uri)
+  checkpoint.chat.busy=true
+  checkpoint.chat.pendingApproval={data:{id:'keep',name:'checkpoint'},resolve:()=>assert.fail('checkpoint auto-approved')}
+  await send({type:'mode',mode:'full'})
+  await waiting
+  assert.equal(separate.chat.mode,'ask')
+  assert.equal(checkpoint.chat.pendingApproval.data.id,'keep')
+  assert.equal(chat.pendingApproval,null)
+  await assert.rejects(request(),/mock terminal reached/)
+  assert.equal(chat.pendingApproval,null)
+  await send({type:'mode',mode:'ask'})
+  assert.equal(chat.mode,'ask')
+  manager.select(originalTask)
+  chat.session=null
   const stopped = request()
   send({type: 'stop'})
   await assert.rejects(stopped, /用户拒绝|已取消/)

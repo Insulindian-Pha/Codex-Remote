@@ -525,6 +525,13 @@ for (const type of ['end', 'replay', 'idle']) {
     assert.ok(tree.includes(t), t)
   assert.ok(!tree.includes('img'))
 }
+const generated = {type:'generatedImage', text:'data:image/png;base64,iVBORw0KGgo='}
+receive('delta','图示')
+receive(generated.type,generated.text)
+assert.equal(q('#history').children.at(-1).children[0].children[0].src,generated.text)
+receive('replay',[generated,generated,{type:'end',text:'完成'}])
+assert.equal(tags(q('#history')).filter(tag=>tag==='img').length,2)
+console.log('Live and replayed generated images passed')
 const view = q('main')
 Object.assign(view, { scrollHeight: 1500, scrollTop: 1100, clientHeight: 400 })
 view.scroll()

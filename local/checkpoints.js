@@ -203,7 +203,14 @@ class Checkpoints {
     }
     try {
       chat.post('loading', '正在保存检查点…')
-      const result = await snapshot(s.workspace,'finish',[point.before,...(s.scanOptions || [])])
+      if (s.untracked) {
+        point.before=null
+        throw Error('部分操作未能完整记录，已停用本轮回退')
+      }
+      const result = s.operations?.length || chat.task?.sharing || s.scoped
+        ? await snapshot(s.workspace,'compose',[point.before,s.operations || [],s.scanOptions?.[1] || 0])
+        : await snapshot(s.workspace,'finish',[point.before,...(s.scanOptions || [])])
+      if (result.before) point.before=result.before
       point.after = result.after
       point.changes = result.changes
       point.omitted = result.omitted
@@ -212,7 +219,7 @@ class Checkpoints {
         chat.post('checkpoint', id)
         chat.post('scanStats',result.stats)
         if (result.omitted?.length)
-          chat.post('error','以下文件有版本超出快照范围，回退时将保持现状：' + result.omitted.slice(0,10).join('、'))
+          chat.post('error','以下文件有交叉修改或超出快照范围，回退时将保持现状：' + result.omitted.slice(0,10).join('、'))
         this.publish(chat,s)
         await showChanges(chat,s,id)
       }

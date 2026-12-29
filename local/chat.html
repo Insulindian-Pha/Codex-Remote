@@ -673,6 +673,11 @@
       #composer { border-radius: 21px; background: transparent; }
       #pictures { display: flex; gap: 6px; overflow-x: auto; }
       #pictures button { flex: none; padding: 3px; background: var(--soft); }
+      .generated { display: block; padding: 0; max-width: 100%; cursor: zoom-in; }
+      .generated img { display: block; max-width: 100%; height: auto; }
+      #preview { border: none; padding: 0; background: transparent; cursor: zoom-out; }
+      #preview::backdrop { background: #000c; }
+      #preview img { display: block; max-width: 95vw; max-height: 95vh; }
       #pictures img, .user img { max-width: 100%; max-height: 160px; vertical-align: middle; }
       #pictures img { width: 56px; height: 52px; object-fit: contain; }
       #pictureError { color: var(--vscode-errorForeground); }
@@ -955,6 +960,20 @@
       .markdown .formula-block .katex-display { margin:0; }
       .markdown .formula-block .katex-display > .katex { width:max-content; min-width:100%; }
       .markdown .katex { font-size:1.1em; }
+      #taskbar { flex:none; border-bottom:1px solid var(--line); margin-bottom:5px; padding-bottom:4px; }
+      #taskbar .tools { display:flex; align-items:center; gap:2px; font-size:12px; color:var(--muted) }
+      #taskToggle { margin-right:auto; color:var(--vscode-textLink-foreground); min-width:0 }
+      #taskRows { overflow:auto; max-height:min(24vh,190px); padding:2px 0 }
+      #taskRows > div { display:flex; align-items:center; border-radius:6px; margin-bottom:2px }
+      #taskRows .current { background:var(--soft); box-shadow:inset 2px 0 var(--vscode-focusBorder,#589ce5) }
+      #taskRows .openTask { min-width:0; flex:1; text-align:left; justify-content:start; padding:4px 8px; gap:8px }
+      #taskRows .caption { flex:1; min-width:0; display:grid }
+      #taskRows small { color:var(--muted); font-size:11px; font-variant-numeric:tabular-nums }
+      #taskRows .dot { width:7px; height:7px; border-radius:50%; flex:none; background:var(--muted) }
+      #taskRows .live { background:var(--vscode-testing-iconPassed,#57b989) }
+      #taskRows .wait { background:var(--vscode-editorWarning-foreground,#e7b452) }
+      #taskRows .failed { background:var(--vscode-errorForeground,#ee765e) }
+      #taskRows .unread { font-weight:650; color:var(--vscode-textLink-foreground) }
     </style>
   </head>
   <body>
@@ -965,6 +984,14 @@
       ><button id="settings" title="扩展设置"></button
       ><button id="fresh" title="新建对话"></button>
     </header>
+    <section id="taskbar" hidden aria-label="并行对话">
+      <div class="tools">
+        <button id="taskToggle" aria-controls="taskRows" aria-expanded="true"></button>
+        <button id="readTask" title="新建只读分析对话，禁用写入和命令">＋只读</button>
+        <button id="treeTask" title="创建 Git Worktree 或比较与合入改动">工作树 ▾</button>
+      </div>
+      <div id="taskRows"></div>
+    </section>
     <button id="switchProject" hidden style="flex:none;justify-content:flex-start;width:100%;height:26px;color:var(--vscode-textLink-foreground)">
       <span class="ellipsis" id="projectName"></span> ▾
     </button>
@@ -1060,7 +1087,7 @@
           </details>
           <button id="allow-ask" role="menuitemradio"><span>请求批准<small>每次执行命令和写入前询问</small></span></button>
           <button id="allow-auto" role="menuitemradio"><span>帮我批准<small>仅自动批准 pwd、whoami、hostname 和常用 ls 命令</small></span></button>
-          <button id="allow-full" role="menuitemradio"><span>完全访问权限<small>直接执行命令和写入文件，可选择仅本次或始终允许</small></span></button>
+          <button id="allow-full" role="menuitemradio"><span>完全访问权限<small>前后台均免审批，可选本次对话或同项目全部对话</small></span></button>
           <button id="directRestore" role="menuitemcheckbox" aria-checked="false"><span>单击恢复检查点<small>此项目的回退和恢复跳过确认，仍检查文件冲突</small></span></button>
         </div>
         <button
@@ -1147,7 +1174,9 @@
         {name:'formulaBlock',level:'block',start:s=>s.search(/^ {0,3}(?:\\\[|\$\$)/m),tokenizer:s=>formula(s,true)},
         {name:'formulaInline',level:'inline',start:s=>s.search(/\\[\[(]|\$/),tokenizer:s=>formula(s,false)}
       ]})
-      const api = acquireVsCodeApi(),
+      let sessionId
+      const bridge = acquireVsCodeApi(),
+        api = {postMessage: m=>bridge.postMessage(sessionId ? {...m, sessionId} : m)},
         q = (s) => document.querySelector(s),
         box = q('#prompt'),
         log = q('#history'),
@@ -1323,6 +1352,24 @@
           input.onkeydown = e => {
             if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send.click() }
           }
+        }
+      }
+      function renderImage(node, url) {
+        const button = make('button', '', node)
+        button.className = 'generated'
+        button.title = '点击放大'
+        const img = make('img', '', button)
+        img.alt = '生成的图片'
+        img.onerror = () => { node.textContent = '无法加载生成的图片' }
+        img.src = url
+        button.onclick = () => {
+          const dialog = make('dialog', '', document.body)
+          dialog.id = 'preview'
+          dialog.setAttribute('aria-label', '图片预览，点击或按 Esc 关闭')
+          dialog.append(img.cloneNode())
+          dialog.onclick = () => dialog.close()
+          dialog.onclose = () => dialog.remove()
+          dialog.showModal()
         }
       }
       function render(el, text, final = true) {
@@ -1535,7 +1582,6 @@
         historyButton.setAttribute('aria-expanded', 'false')
       }
       function openHistory() {
-        if (busy) return
         closeAdd()
         dismiss()
         hidePermissions()
@@ -1562,11 +1608,11 @@
         const age = minutes < 1 ? '刚刚' : minutes < 60 ? minutes + ' 分钟前'
           : minutes < 1440 ? Math.floor(minutes / 60) + ' 小时前'
           : Math.floor(minutes / 1440) + ' 天前'
-        make('small', age, b)
+        make('small', row.state || age, b)
         b.title = row.title
         b.onclick = () => {
           closeHistory()
-          if (!busy) api.postMessage({ type: 'recent', id: row.id })
+          api.postMessage({ type: 'recent', id: row.id })
         }
         return b
       }
@@ -1763,15 +1809,14 @@
         refresh()
       }
       function refresh() {
+        historyButton.disabled = q('#fresh').disabled = false
         log.setAttribute('data-busy', String(busy))
         const b = q('#action')
         b.title = busy ? '停止生成' : '发送'
         b.replaceChildren(icon(busy ? 'stop' : 'send'))
         b.disabled = !busy && !ready()
-        if (busy) {
-          hidePermissions()
-          closeBranches()
-        }
+        if (busy) closeBranches()
+        directButton.disabled = busy || permission.disabled
         branches.disabled = busy
         for (const id of ['#branchPrev','#branchNext']) q(id).disabled = busy || !q(id).targetBranch
         q('#undoRestore').disabled = busy
@@ -1779,7 +1824,7 @@
         q('#keepChanges').disabled = busy
         q('#undoChanges').disabled = busy
         q('#sendEdit').disabled = busy
-        for (const id of ['recent', 'fresh', 'model', 'attach', 'permission', 'taskMode'])
+        for (const id of ['model', 'attach', 'taskMode'])
           q('#' + id).disabled = busy
       }
       const composer = q('#composer')
@@ -2157,10 +2202,10 @@
           if (!step.data.done)
             step.duration.textContent = duration(now - step.start)
       }
-      function finishSteps() {
+      function finishSteps(time) {
         clearInterval(clock)
         if (elapsed)
-          elapsed.textContent = '已用时 ' + duration(Date.now() - started)
+          elapsed.textContent = '已用时 ' + duration((time || Date.now()) - started)
         elapsed = null
         for (const step of steps.values())
           if (!step.data.done)
@@ -2808,7 +2853,97 @@
         q('#usageOutputs').textContent = count(total.reasoningOutputTokens) + ' / ' + count(total.outputTokens)
       }
       renderUsage(null)
-      window.addEventListener('message', ({ data: { type, text } }) => {
+      const drafts = new Map()
+      let taskClock, expanded = true
+      q('#taskToggle').onclick = () => {
+        expanded = !expanded
+        q('#taskRows').hidden = !expanded
+        q('#taskToggle').setAttribute('aria-expanded',String(expanded))
+        q('#taskToggle').textContent = (expanded ? '▾' : '▸') + q('#taskToggle').textContent.slice(1)
+      }
+      q('#readTask').onclick = () => api.postMessage({type:'new',readonly:true})
+      q('#treeTask').onclick = () => api.postMessage({type:'worktree'})
+      function taskList(rows) {
+        q('#taskbar').hidden = false
+        const list = q('#taskRows'), times = []
+        const n = rows.filter(r=>r.running).length, unread = rows.filter(r=>r.unread).length
+        q('#taskToggle').textContent = (expanded?'▾':'▸')+' 对话 '+rows.length+
+          (n?' · 运行 '+n:'')+(unread?' · 未读 '+unread:'')
+        const scroll = list.scrollTop
+        list.replaceChildren()
+        for (const r of rows) {
+          const line = make('div','',list)
+          if (r.active) line.className = 'current'
+          const b = make('button','',line)
+          b.className = 'openTask'
+          b.title = r.title+' · '+r.location
+          b.onclick = ()=>api.postMessage({type:'selectTask',id:r.id})
+          make('i','',b).className = 'dot '+(r.state.startsWith('等待') || r.queued ? 'wait' :
+            r.running ? 'live' : r.state==='有错误'?'failed':'')
+          const caption = make('span','',b)
+          caption.className = 'caption'
+          make('span',(r.unread?'● ':'')+r.title,caption).className = 'ellipsis'+(r.unread?' unread':'')
+          make('small',(r.readonly?'只读 · ':r.tree?'工作树 · ':'')+r.project,caption).className = 'ellipsis'
+          const state = make('small',r.state,b)
+          if (r.started && r.state==='运行中') times.push(()=>{
+            const secs = Math.max(0, Math.floor((Date.now()-r.started)/1000))
+            state.textContent = Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0')
+          })
+          const stop = r.running || r.queued
+          const action = make('button',stop?'■':'×',line)
+          action.title = (stop?'停止任务':'关闭对话，保留历史')+' · '+r.title
+          action.setAttribute('aria-label',action.title)
+          action.onclick = ()=>api.postMessage({type:stop?'stopTask':'closeTask',id:r.id})
+        }
+        list.scrollTop = scroll
+        clearInterval(taskClock)
+        const update = ()=>times.forEach(fn=>fn())
+        if (times.length) { update(); taskClock = setInterval(update,1000) }
+      }
+      function activateConversation(data) {
+        if (sessionId) drafts.set(sessionId,{nodes:[...box.childNodes],files:[...files],pics:[...pictures],
+          thumbnails:[...q('#pictures').childNodes],scroll:main.scrollTop,
+          bottom:main.scrollHeight-main.clientHeight-main.scrollTop<65,mode:taskMode,active:activeGoal})
+        sessionId = data.id
+        permission.disabled = !!data.readonly
+        busy = false
+        pendingVariant = null
+        hidePermissions()
+        receiveEvent({type:'reset'})
+        receiveEvent({type:'restoreNotice',text:null})
+        catalog = []; chosen = null; label('默认模型'); illuminate(false)
+        for (const event of data.events) receiveEvent(event)
+        const d = drafts.get(sessionId)
+        if (d) {
+          drafts.delete(sessionId)
+          box.replaceChildren(...d.nodes)
+          files = new Set(d.files)
+          chips()
+          for (const pic of d.pics) pictures.add(pic)
+          q('#pictures').replaceChildren(...d.thumbnails)
+          if (!d.active && !activeGoal) showTask(d.mode)
+        }
+        if (data.model?.model) {
+          label(data.model.model,data.model.effort)
+          illuminate(data.model.serviceTier==='priority')
+        }
+        busy = data.busy
+        refresh()
+        main.scrollTop = d && !d.bottom ? d.scroll : main.scrollHeight
+      }
+      window.addEventListener('message', ({data})=>receiveEvent(data))
+      function receiveEvent({type,text,time}) {
+        if (type==='tasks') return taskList(text)
+        if (type==='conversation') return activateConversation(text)
+        if (type==='forgot') {
+          if (sessionId===text) sessionId = undefined
+          return drafts.delete(text)
+        }
+        if (type==='sentDraft') {
+          if (sessionId!==text) return drafts.delete(text)
+          box.replaceChildren(); files.clear(); chips(); clearPictures(); refresh()
+          return
+        }
         if (type === 'question') return showQuestion(text)
         if (type === 'choiceSent') {
           make('article',text).className = 'user'
@@ -2891,15 +3026,15 @@
         if (type === 'recents') return recentRows(text)
         const follow =
           main.scrollHeight - main.scrollTop - main.clientHeight < 65
-        if (stream && ['idle', 'reset', 'replay', 'user', 'error'].includes(type))
+        if (stream && ['idle', 'reset', 'replay', 'user', 'error', 'generatedImage'].includes(type))
           finishStream()
         if (type === 'trace') {
           trace(text)
           if (follow) main.scrollTop = main.scrollHeight
           return
         }
-        if (['idle', 'reset', 'user', 'replay'].includes(type)) finishSteps()
-        if (['delta', 'end', 'error'].includes(type)) batch = null
+        if (['idle', 'reset', 'user', 'replay'].includes(type)) finishSteps(time)
+        if (['delta', 'end', 'error', 'generatedImage'].includes(type)) batch = null
         if (type === 'fastMode') return illuminate(text)
         if (type === 'catalog') {
           catalog = text.items
@@ -2926,6 +3061,7 @@
             batch = null
             const node = make(m.type === 'tool' ? 'details' : 'article')
             if (m.type === 'end') render(node, m.text)
+            else if (m.type === 'generatedImage') renderImage(node, m.text)
             else if (m.type === 'tool') make('summary', m.text, node)
             else {
               if (m.type === 'user') renderQuestion(node,m.text,m.snippets)
@@ -2990,11 +3126,13 @@
             const urls = resent ? resent.images : [...pictures].map(pic=>pic.url)
             for (const url of urls) make('img', '', message).src = url
             if (!resent) clearPictures()
-            started = Date.now()
+            started = time || Date.now()
             elapsed = make('div')
             elapsed.className = 'elapsed'
             tick()
             clock = setInterval(tick, 1000)
+          } else if (type === 'generatedImage') {
+            renderImage(make('article'), text)
           } else if (type === 'delta') {
             status('')
             stream ??= make('article')
@@ -3036,7 +3174,7 @@
           pendingVariant?.node?.scrollIntoView({block:'center'})
           pendingVariant = null
         }
-      })
+      }
       const jump = q('#jump')
       jump.append(icon('down'))
       jump.onclick = () => {

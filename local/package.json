@@ -3,7 +3,7 @@
   "displayName": "Codex Remote",
   "publisher": "local-dev",
   "description": "Local Codex chat for Linux local and Remote SSH projects.",
-  "version": "0.9.15",
+  "version": "0.13.1",
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -12,6 +12,7 @@
     "ui"
   ],
   "activationEvents": [
+    "onStartupFinished",
     "onView:remoteBridge.chat",
     "onView:remoteBridge.drop"
   ],
@@ -48,6 +49,20 @@
     "configuration": {
       "title": "Codex Remote",
       "properties": {
+        "remoteBridge.maxParallel": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 12,
+          "scope": "machine",
+          "description": "每个窗口同时运行的最大任务数。超出的提问将排队。"
+        },
+        "remoteBridge.background": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "让正在生成的 Codex 会话在窗口关闭后继续运行，等待重新连接最多 24 小时。下次新建会话生效。"
+        },
         "remoteBridge.checkpoints": {
           "type": "boolean",
           "default": true,

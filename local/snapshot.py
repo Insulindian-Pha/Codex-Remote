@@ -545,6 +545,44 @@ def change(steps, apply, selected=None, staged=False):
     indices = range(preview['count']) if selected is None else selected
     return commit(preview['ticket'], [(i,'auto') for i in indices], True, staged)
 
+def single(encoded, quota):
+    global remaining
+    if quota:
+        remaining = quota * 1048576 - storage_bytes()
+    p = Path(bytes.fromhex(encoded).decode())
+    if not included(p):
+        return manifest({})
+    entry = inspect(p, True)
+    if entry is UNREADABLE or (entry is None and os.path.lexists(p)):
+        return manifest({}, {str(p): '无法记录文件'})
+    return manifest({str(p): entry} if entry else {})
+
+def compose(baseline, operations, quota):
+    global remaining
+    if quota:
+        remaining = quota * 1048576 - storage_bytes()
+    left, right = Manifest(baseline), Manifest(baseline)
+    first, last, unsafe = {}, {}, set()
+    for pre, post in operations:
+        a, b = Manifest(pre), Manifest(post)
+        unsafe.update(omitted(a, b))
+        for name in differences(a, b):
+            if name in last and last[name] != a.get(name):
+                unsafe.add(name)
+            first.setdefault(name, a.get(name))
+            last[name] = b.get(name)
+    # Leave unrelated paths identical on both sides of this turn.
+    for name in last.keys() - unsafe:
+        for side, entry in ((left, first[name]), (right, last[name])):
+            side.skipped.pop(name, None)
+            if entry is None:
+                side.pop(name, None)
+            else:
+                side[name] = entry
+    return dict(before=manifest(left, left.skipped), after=manifest(right, right.skipped),
+                changes=changes(left, right), omitted=sorted(unsafe),
+                stats=json.loads((store/'stats.json').read_bytes()))
+
 def main():
     for d in (store.parent, store):
         d.mkdir(mode=0o700, exist_ok=True)
@@ -580,6 +618,10 @@ def main():
             return staged(steps[0], op == 'discard')
         if op == 'capture':
             return capture(*steps)
+        if op == 'single':
+            return single(*steps)
+        if op == 'compose':
+            return compose(*steps)
         if op == 'finish':
             after = capture(*steps[1:])
             a, b = Manifest(steps[0]), Manifest(after)

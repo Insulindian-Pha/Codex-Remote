@@ -13,8 +13,8 @@ const conflicts = require('./conflicts')
 const tree = require('./tree')
 const {route, showChanges, publishReview, diff, inputFor} = require('./versions')
 const { Checkpoints, plan } = require('./checkpoints')
-const { remote, host, snapshot } = require('./remote')
-const { History, transcript } = require('./history')
+const { remote, host, snapshot, waitForRoot } = require('./remote')
+const { History, transcript, generatedImage } = require('./history')
 class Chat {
   constructor(ctx) {
     this.mode = 'ask'
@@ -62,10 +62,11 @@ class Chat {
     const saved = workspace && this.preferences.get('approvalMode.v1.' + workspace)
     this.mode = saved === 'auto' || saved === 'full' ? saved : 'ask'
     this.modeWorkspace = workspace
+    this.sessionFull = false
     this.commandRules = new Set()
   }
   async selectMode(mode) {
-    if (this.busy || !['ask', 'auto', 'full'].includes(mode)) return
+    if (this.switching || this.task?.readonly || !['ask', 'auto', 'full'].includes(mode)) return
     const version = ++this.generation
     const info = await remote('info')
     let persist = true
@@ -78,7 +79,7 @@ class Chat {
             host(projectUri(v)) +
             ' · ' +
             info.rootPath +
-            '\n\n命令和写入将不再逐次确认。命令能以项目所在机器的当前用户权限访问网络、修改或删除项目以外的文件。选择“始终允许此项目”后，重新打开此项目和切换对话时也会自动放行。',
+            '\n\n命令和写入将不再逐次确认。命令能以项目所在机器的当前用户权限访问网络、修改或删除项目以外的文件。“允许本次对话”只对当前对话生效，包括切换到后台后。“始终允许此项目”也适用于此工作区同一项目的后台、排队和未来对话。所选范围内正在等待审批的命令和写入会立即放行。',
         },
         '允许本次对话',
         '始终允许此项目',
@@ -89,18 +90,31 @@ class Chat {
     if (
       (await remote('info')).workspace !== info.workspace ||
       this.generation !== version ||
-      this.busy
-    )
-      return
-    this.commandRules = new Set()
-    this.mode = mode
-    this.modeWorkspace = info.workspace
-    this.post('mode', mode)
+      (this.task && this.task.manager.active!==this.task) ||
+      this.switching
+    ) return
+    if (!persist) return this.applyMode(mode,true)
     try {
-      await this.preferences.update('approvalMode.v1.' + info.workspace, persist ? mode : 'ask')
+      await this.preferences.update('approvalMode.v1.' + info.workspace, mode)
     } catch (error) {
       throw Error('审批设置未能保存，请重新选择。' + error.message)
     }
+    if (!this.task) return this.applyMode(mode)
+    for (const task of this.task.manager.tasks.values()) {
+      if (task.uri?.toString() !== info.workspace || task.readonly) continue
+      task.chat.applyMode(mode)
+    }
+  }
+  applyMode(mode,sessionFull=false) {
+    this.commandRules = new Set()
+    this.mode = mode
+    this.sessionFull = sessionFull
+    this.session?.client?.setSessionFull?.(sessionFull)
+    this.post('mode',mode)
+    const pending = this.pendingApproval?.data
+    if (mode==='full' && ['remote_run','remote_write'].includes(pending?.name) &&
+        this.busy && !this.session?.cancelled && !this.task?.stopping)
+      this.finishApproval(pending.id,true)
   }
   directRestore(workspace) {
     return this.preferences.get('directRestore.' + workspace, false) === true
@@ -120,18 +134,27 @@ class Chat {
     pending.resolve(!allowed ? '拒绝' : remember ? '允许类似' : '允许一次')
   }
   async runTool(req) {
-    const mode = this.modeWorkspace === req.workspace ? this.mode : 'ask'
+    if (this.task?.readonly && ['remote_write','remote_run'].includes(req.name))
+      throw Error('此对话为只读分析，请使用读取、搜索或列目录工具')
+    const session = this.session
+    const currentMode = () => {
+      if (this.modeWorkspace !== req.workspace) return 'ask'
+      if (this.mode==='full') return 'full'
+      return this.mode
+    }
     const id = randomUUID()
     const generation = this.generation
     const requestApproval = details => new Promise(resolve => {
       if (!this.view || this.pendingApproval || generation !== this.generation ||
           this.session?.cancelled || !this.busy) return resolve('拒绝')
+      if (currentMode()==='full') return resolve('允许一次')
       const data = { ...details, id }
       this.pendingApproval = { data, resolve }
       this.post('approvalRequest', data)
     })
     try {
-      return await remote('call', { ...req, mode, requestApproval, commandRules: this.commandRules })
+      return await remote('call', { ...req, currentMode, requestApproval,
+        commandRules: this.commandRules, session })
     } finally {
       this.finishApproval(id)
     }
@@ -179,156 +202,128 @@ class Chat {
       }
     }
   }
-  resolveWebviewView(view) {
-    this.loaded = false
-    this.view = view
-    const w = view.webview
-    w.options = { enableScripts: true, localResourceRoots: [] }
-    w.onDidReceiveMessage(async (m) => {
-      if (this.view !== view) return
-      if (m.type === 'answerQuestion') return this.answerQuestion(m)
-      if (m.type === 'pasteSource') {
-        let source
-        try { source = require('./paste')(v,m.text) } catch {}
-        return this.post('pasteSource',{id:m.id,source})
+  async receive(m) {
+    if (m.type === 'answerQuestion') return this.answerQuestion(m)
+    if (m.type === 'pasteSource') {
+      let source
+      try { source = require('./paste')(v,m.text) } catch {}
+      return this.post('pasteSource',{id:m.id,source})
+    }
+    if (m.type === 'openMerge' || m.type === 'sealMerge') return conflicts.manual(this,m)
+    if (m.type === 'undoRestore') return this.undoRestore(m.id)
+    if (m.type === 'diff') return diff(this,m).catch(e=>this.post('error', e.message))
+    if (m.type === 'approvalDecision')
+      return conflicts.decide(this,m)
+    if (this.switching && m.type !== 'ready') {
+      if (m.type === 'stop' && this.pendingApproval?.data.name === 'checkpoint')
+        this.finishApproval(this.pendingApproval.data.id)
+      return
+    }
+    if (m.type === 'versionAction') return tree.handle(this,m)
+    if (m.type === 'keepFile' && !this.busy) {
+      const review = this.review
+      if (review && review.s === this.session && review.id === m.id)
+        publishReview(this,review.s,m.id,review.rows.filter(row=>row.path !== m.path))
+      return
+    }
+    if (['restore','redo','forkAfter','branch','retry','editSend','undoFiles','undoFile','restoreFiles'].includes(m.type))
+      return this.restore(m.id, m.type === 'redo', m)
+    if (m.type === 'reviewTurn' && !this.busy && this.session?.ready)
+      return showChanges(this,this.session,m.id).catch(e=>this.post('error',e.message))
+    if (m.type === 'setDirectRestore' && !this.busy) {
+      try {
+        const { workspace } = await remote('info')
+        await this.setDirectRestore(workspace, m.enabled === true)
+      } catch (e) { this.post('error', e.message) }
+      return
+    }
+    if (m.type === 'ready') {
+      if (this.session?.goalActive) this.post('taskMode','goal')
+      if (this.question) this.post('question',this.question.data)
+      this.post('usage', this.session?.usage)
+      if (this.pendingApproval) this.post('approvalRequest', this.pendingApproval.data)
+      this.post('directRestore', this.directRestore(projectUri(v)?.toString()))
+      this.loaded = true
+      this.showHost()
+      this.showHome()
+      this.post('mode', this.mode)
+      this.flushFiles()
+      this.flushAddPanel()
+    }
+    if (m.type === 'drop')
+      this.dropFiles(m.text).catch((e) =>
+        v.window.showWarningMessage(e.message),
+      )
+    if (m.type === 'mode')
+      return this.selectMode(m.mode).catch((e) =>
+        v.window.showWarningMessage(e.message),
+      )
+    if (m.type === 'manageHistory') return this.manageHistory()
+    if (m.type === 'recent' && !m.id) return this.showHome(true)
+    if (m.type === 'copy' && typeof m.text === 'string')
+      v.env.clipboard.writeText(m.text)
+    if (m.type === 'settings')
+      v.commands.executeCommand(
+        'workbench.action.openSettings',
+        '@ext:local-dev.codex-remote-bridge',
+      )
+    if (m.type === 'model' && !this.busy) this.pickModel()
+    if (m.type === 'selectModel' && !this.busy) {
+      const s = this.session
+      const item = s?.catalog?.find((x) => x.id === m.model)
+      if (!item || !item.levels.includes(m.effort)) return
+      s.options = {
+        model: item.id, effort: m.effort,
+        serviceTier: m.fast === true && item.fastTier ? item.fastTier : 'default',
       }
-      if (m.type === 'openMerge' || m.type === 'sealMerge') return conflicts.manual(this,m)
-      if (m.type === 'undoRestore') return this.undoRestore(m.id)
-      if (m.type === 'diff') return diff(this,m).catch(e=>this.post('error', e.message))
-      if (m.type === 'approvalDecision')
-        return conflicts.decide(this,m)
-      if (this.switching && m.type !== 'ready') {
-        if (m.type === 'stop' && this.pendingApproval?.data.name === 'checkpoint')
-          this.finishApproval(this.pendingApproval.data.id)
-        return
-      }
-      if (m.type === 'versionAction') return tree.handle(this,m)
-      if (m.type === 'keepFile' && !this.busy) {
-        const review = this.review
-        if (review && review.s === this.session && review.id === m.id)
-          publishReview(this,review.s,m.id,review.rows.filter(row=>row.path !== m.path))
-        return
-      }
-      if (['restore','redo','forkAfter','branch','retry','editSend','undoFiles','undoFile','restoreFiles'].includes(m.type))
-        return this.restore(m.id, m.type === 'redo', m)
-      if (m.type === 'reviewTurn' && !this.busy && this.session?.ready)
-        return showChanges(this,this.session,m.id).catch(e=>this.post('error',e.message))
-      if (m.type === 'setDirectRestore' && !this.busy) {
-        try {
-          const { workspace } = await remote('info')
-          await this.setDirectRestore(workspace, m.enabled === true)
-        } catch (e) { this.post('error', e.message) }
-        return
-      }
-      if (m.type === 'switchProject') return this.switchProject()
-      if (m.type === 'ready') {
-        if (this.question) this.post('question',this.question.data)
-        this.post('usage', this.session?.usage)
-        if (this.pendingApproval) this.post('approvalRequest', this.pendingApproval.data)
-        this.post('directRestore', this.directRestore(projectUri(v)?.toString()))
-        this.loaded = true
-        this.showHost()
-        this.showHome()
-        this.post('mode', this.mode)
-        this.flushFiles()
-        this.flushAddPanel()
-      }
-      if (m.type === 'drop')
-        this.dropFiles(m.text).catch((e) =>
-          v.window.showWarningMessage(e.message),
-        )
-      if (m.type === 'mode')
-        this.selectMode(m.mode).catch((e) =>
-          v.window.showWarningMessage(e.message),
-        )
-      if (m.type === 'manageHistory') return this.manageHistory()
-      if (m.type === 'recent' && !this.busy && !m.id) return this.showHome(true)
-      if (m.type === 'recent' && !this.busy)
-        this.selectHistory(m.id).catch((e) => this.post('error', e.message))
-      if (m.type === 'copy' && typeof m.text === 'string')
-        v.env.clipboard.writeText(m.text)
-      if (m.type === 'settings')
-        v.commands.executeCommand(
-          'workbench.action.openSettings',
-          '@ext:local-dev.codex-remote-bridge',
-        )
-      if (m.type === 'model' && !this.busy) this.pickModel()
-      if (m.type === 'selectModel' && !this.busy) {
-        const s = this.session
-        const item = s?.catalog?.find((x) => x.id === m.model)
-        if (!item || !item.levels.includes(m.effort)) return
-        s.options = {
-          model: item.id, effort: m.effort,
-          serviceTier: m.fast === true && item.fastTier ? item.fastTier : 'default',
+    }
+    if (m.type === 'suggest' && !this.busy)
+      drop.choices(v, m.query).then(
+        (items) => this.post('suggestions', { id: m.id, items }),
+        (e) => this.post('suggestions', { id: m.id, error: e.message }),
+      )
+    if (m.type === 'attach' && !this.busy)
+      this.attach(m.kind, m.path).catch((e) =>
+        v.window.showWarningMessage(e.message),
+      )
+    if (m.type === 'pauseGoal' && !this.busy && this.session?.goalActive) {
+      const s = this.session
+      this.busy = true
+      try {
+        await s.client.request('thread/goal/set', {
+          threadId: s.threadId, origin: 'user', status: 'paused',
+        })
+        if (this.session === s) {
+          s.goalActive = false
+          this.post('taskMode', m.next === 'plan' ? 'plan' : '')
         }
+      } catch (e) {
+        if (this.session === s) this.post('error', e.message)
+      } finally {
+        if (this.session === s) this.busy = false
       }
-      if (m.type === 'suggest' && !this.busy)
-        drop.choices(v, m.query).then(
-          (items) => this.post('suggestions', { id: m.id, items }),
-          (e) => this.post('suggestions', { id: m.id, error: e.message }),
-        )
-      if (m.type === 'attach' && !this.busy)
-        this.attach(m.kind, m.path).catch((e) =>
-          v.window.showWarningMessage(e.message),
-        )
-      if (m.type === 'new') {
-        this.close()
-        this.post('reset', '')
-      }
-      if (m.type === 'pauseGoal' && !this.busy && this.session?.goalActive) {
-        const s = this.session
-        this.busy = true
-        try {
-          await s.client.request('thread/goal/set', {
-            threadId: s.threadId, origin: 'user', status: 'paused',
+    }
+    if (m.type === 'stop') {
+      this.clearQuestion()
+      this.finishApproval(this.pendingApproval?.data.id)
+      const s = this.session
+      if (s?.turn) {
+        s.cancelled = true
+        if (s.job) remote('stop', s.job).catch(() => {})
+        s.client
+          .request('turn/interrupt', { threadId: s.threadId, turnId: s.turn })
+          .catch(() => {
+            if (this.session === s) this.close()
           })
-          if (this.session === s) {
-            s.goalActive = false
-            this.post('taskMode', m.next === 'plan' ? 'plan' : '')
-          }
-        } catch (e) {
-          if (this.session === s) this.post('error', e.message)
-        } finally {
-          if (this.session === s) this.busy = false
-        }
-      }
-      if (m.type === 'stop') {
-        this.clearQuestion()
-        this.finishApproval(this.pendingApproval?.data.id)
-        const s = this.session
-        if (s?.turn) {
-          s.cancelled = true
-          if (s.job) remote('stop', s.job).catch(() => {})
-          s.client
-            .request('turn/interrupt', { threadId: s.threadId, turnId: s.turn })
-            .catch(() => {
-              if (this.session === s) this.close()
-            })
-        } else this.close()
-      }
-      if (
-        m.type === 'ask' &&
-        typeof m.text === 'string' &&
-        (m.text.trim() || m.images?.length) &&
-        !this.busy
-      )
-        this.ask(m.text, m.taskMode, m.images, false, m.snippets)
-    })
-    view.onDidDispose(() => {
-      this.view = null
-      this.close()
-    })
-    w.html = fs
-      .readFileSync(path.join(__dirname, 'chat.html'), 'utf8')
-      .replaceAll('NONCE', randomUUID())
-      .replace('/* TREE_VIEW */', () => fs.readFileSync(path.join(__dirname,'tree-view.js'),'utf8'))
-      .replace('/* KATEX_STYLE */', () => fs.readFileSync(path.join(__dirname,'katex.css'),'utf8'))
-      .replace('/* KATEX_BUNDLE */', () => fs.readFileSync(path.join(__dirname,'katex.js'),'utf8') + '\n;')
-      .replace(
-        '/* MARKED_BUNDLE */',
-        () =>
-          fs.readFileSync(path.join(__dirname, 'marked.js'), 'utf8') + '\n;',
-      )
+      } else this.close()
+    }
+    if (
+      m.type === 'ask' &&
+      typeof m.text === 'string' &&
+      (m.text.trim() || m.images?.length) &&
+      !this.busy
+    )
+      return this.ask(m.text, m.taskMode, m.images, false, m.snippets)
   }
   async attach(kind = 'file', relative) {
     const u = projectUri(v)
@@ -489,32 +484,10 @@ class Chat {
       v.window.showWarningMessage('回答未发送，请在本轮结束后重试。' + e.message)
     }
   }
-  resetProject() {
-    this.pendingFiles?.clear()
-    this.close()
-    this.post('reset', '')
-    this.showHost()
-    this.post('directRestore', this.directRestore(projectUri(v)?.toString()))
-  }
-  async switchProject() {
-    const locked = () => this.busy || this.switching || this.session?.goalActive || this.pendingApproval
-    if (locked()) return v.window.showWarningMessage('请先结束当前操作并暂停自动目标。')
-    const current = projectUri(v)?.toString()
-    const options = projectUri.folders(v).map(({uri,name}) => ({
-      label: name, description: host(uri) + ' · ' + uri.path, key: uri.toString(),
-    }))
-    if (options.length < 2) return v.window.showInformationMessage('当前工作区没有其他可切换项目。')
-    const choice = await v.window.showQuickPick(options, {
-      placeHolder: '切换项目将关闭当前对话并清空草稿，可从原项目历史恢复对话',
-      matchOnDescription: true,
-    })
-    if (!choice || choice.key === current || locked() || projectUri(v)?.toString() !== current) return
-    if (projectUri.select(v, choice.key)) this.resetProject()
-  }
   showHost() {
     const u = projectUri(v)
     const folders = projectUri.folders(v)
-    this.post('projectPicker', folders.length > 1 && u
+    this.post('projectPicker', folders.length > 1 && u && !this.task?.tree
       ? {name: folders.find(f => f.uri.toString() === u.toString()).name, location: host(u) + ' · ' + u.path}
       : null)
     this.post(
@@ -525,6 +498,7 @@ class Chat {
     )
   }
   post(type, text) {
+    if (this.task) return this.task.emit(type, text)
     this.view?.webview.postMessage({ type, text })
   }
   close() {
@@ -830,7 +804,38 @@ class Chat {
   }
   disposeSession(s) {
     s.client?.close()
+    if (s.client?.detach || s.recover) return
     fs.rm(s.dir, { recursive:true, force:true, maxRetries:3 }, () => {})
+  }
+  async reconnect(record) {
+    const s = this.session = {dir:record.dir,workspace:record.workspace,recover:record}
+    const t = this.task
+    t.started = record.started
+    this.busy = true
+    await this.init(s)
+    const client = s.client
+    const {active,last,sessionFull} = client.recovered
+    if (sessionFull && !t.readonly) this.applyMode('full',true)
+    await this.checkpoints.replay(this,s)
+    if (active && s.points.at(-1)?.id===active) s.points.pop()
+    if (last && !this.checkpoints.version(s.workspace,s.threadId).points?.some(p=>p.id===last)) {
+      // A disk scan after a disconnected interval cannot be claimed as the
+      // exact end of this turn. Preserve the transcript without a false undo.
+      await this.checkpoints.save(s)
+    }
+    this.checkpoints.publish(this,s)
+    if (!this.history.list(s.workspace).some(row=>row.id===s.threadId))
+      await this.history.remember(s.workspace,s.threadId,t.title,s.options)
+    if (last && !active) {
+      t.unread = true
+      if (client.turns.at(-1)?.status==='failed') t.failure = true
+    }
+    this.busy = t.inTurn = !!active
+    if (active) this.post('loading','已重新连接，正在处理…')
+    else this.post('idle','')
+    client.flush()
+    delete s.recover
+    delete client.recovered
   }
   async init(s, staging) {
     const info = await remote('info')
@@ -848,7 +853,8 @@ class Chat {
     const cfg = v.workspace.getConfiguration('remoteBridge')
     const bin = cfg.inspect('codexPath')?.globalValue || 'codex'
     const node = cfg.inspect('nodePath')?.globalValue || 'node'
-    const invoke = async (name, args, turn) => {
+    const invoke = async (name, args, turn, authorize) => {
+      await waitForRoot(this.task,()=>this.session===s && !s.cancelled && s.turn===turn)
       if (
         this.session !== s ||
         !this.busy ||
@@ -863,7 +869,7 @@ class Chat {
       try {
         return await track(
           { name, args, id, workspace: info.workspace },
-          (req) => this.runTool(req),
+          (req) => this.runTool({...req,authorize}),
           (update) => {
             if (this.session === s && turn === s.turn)
               this.post('trace', update)
@@ -874,9 +880,10 @@ class Chat {
       }
     }
     const cwd = path.join(s.dir, 'empty')
-    fs.mkdirSync(cwd)
+    if (!s.recover) fs.mkdirSync(cwd)
     const pendingUsage = new Map()
-    const c = (s.client = new Client(
+    const client = (...args) => this.task ? this.task.manager.background.client(this.task,s,...args) : new Client(...args)
+    const c = (s.client = client(
       bin,
       node,
       cwd,
@@ -899,6 +906,10 @@ class Chat {
           this.syncGoal(s, p.goal)
         if (method === 'item/plan/delta') this.post('delta', p.delta)
         if (method === 'item/agentMessage/delta') this.post('delta', p.delta)
+        if (method === 'item/completed' && p.item?.type === 'imageGeneration') {
+          const image = generatedImage(p.item)
+          this.post(image.type, image.text)
+        }
         if (method === 'item/completed' && ['agentMessage', 'plan'].includes(p.item?.type))
           {
             this.post('end', p.item.text)
@@ -910,6 +921,7 @@ class Chat {
           this.clearQuestion()
           s.cancelled = false
           s.turn = p.turn.id
+          if (this.task) this.task.inTurn=true
           if (!this.busy) {
             this.busy = true
             this.post('loading', 'Codex 正在继续执行目标…')
@@ -920,7 +932,10 @@ class Chat {
           this.finishApproval(this.pendingApproval?.data.id)
           s.turn = null
           if (p.turn.error) this.post('error', p.turn.error.message)
-          this.checkpoints.finish(this, s, p.turn.id).finally(() => {
+          const finish=()=>this.checkpoints.finish(this,s,p.turn.id)
+          const done = this.task && s.before && !s.operations?.length && !this.task.sharing
+            ? this.task.manager.operations.run(this.task,null,()=>this.session===s,finish) : finish()
+          done.catch(e=>this.post('error',e.message)).finally(() => {
             if (this.session !== s || s.turn) return
             this.busy = false
             this.post('idle', '等待输入')
@@ -955,11 +970,12 @@ class Chat {
       return answers
     }
     s.threadId = await c.start(s.resumeId, s.forkThrough, uri)
-    s.usage = pendingUsage.get(s.threadId)
+    if (!s.recover && this.sessionFull && !staging) c.setSessionFull?.(true)
+    s.usage = pendingUsage.get(s.threadId) || s.usage
     pendingUsage.clear()
     if (this.session === s) this.post('usage', s.usage)
     this.checkpoints.load(s)
-    if (s.resumeId) {
+    if (s.resumeId || s.recover) {
       const result = await c.request('thread/goal/get', { threadId: s.threadId })
       if (staging) s.goalActive = result.goal?.status === 'active'
       else this.syncGoal(s, result.goal)
@@ -1023,6 +1039,7 @@ class Chat {
     const active = goal?.status === 'active'
     if (active || s.goalActive) this.post('taskMode', active ? 'goal' : '')
     s.goalActive = active
+    this.task?.refresh()
   }
   async ask(text, taskMode, images = [], replayed = false, snippets = []) {
     if (!Array.isArray(images) || images.length > 6 ||
@@ -1062,22 +1079,34 @@ class Chat {
         this.session !== s
       )
         throw Error('项目已变更')
+      s.cancelled = false
+      if (this.task?.nextOptions) {
+        s.options=this.task.nextOptions
+        delete this.task.nextOptions
+      }
       s.taskMode = taskMode
       s.promptLabel = text.trim().split('\n')[0].slice(0,80)
-      s.before = null
+      s.before = s.scanOptions = null
+      s.scoped = false
+      s.operations = []
+      s.untracked = false
       const config = v.workspace.getConfiguration('remoteBridge')
-      if (config.get('checkpoints', true)) {
-        this.post('loading', '正在创建检查点…')
+      await waitForRoot(this.task,()=>this.session===s && !s.cancelled)
+      if (this.session!==s) return
+      if (!this.task?.readonly && config.get('checkpoints', true)) {
         const quota = config.get('snapshotLimitMiB',0)
         s.scanOptions = [Number(config.get('incrementalSnapshots',false) === true),
           Number.isSafeInteger(quota) && quota > 0 ? quota : 0]
+        this.post('loading', '正在创建检查点…')
         try {
-          s.before = await snapshot(s.workspace,'capture',s.scanOptions)
+          const capture=()=>snapshot(s.workspace,'capture',s.scanOptions)
+          s.before = this.task ? await this.task.manager.operations.run(this.task,null,
+            ()=>this.session===s && !s.cancelled,capture) : await capture()
         } catch (e) {
           throw Error('未能创建检查点，本次提问未发送。' + e.message)
         }
         if (this.session !== s) return
-        this.post('loading', '正在处理…')
+        this.post('loading','正在处理…')
       }
       if (taskMode === 'goal' && !s.goalActive) {
         const result = await s.client.request('thread/goal/set', {
@@ -1119,6 +1148,7 @@ class Chat {
         .remember(s.workspace, s.threadId, text, s.options)
         .catch((e) => this.post('error', '历史索引保存失败：' + e.message))
       this.showHome()
+      this.task?.refresh()
     } catch (e) {
       if (s !== this.session) return
       this.post('error',e.message.startsWith('未能创建检查点') ? e.message :
@@ -1127,6 +1157,20 @@ class Chat {
     }
   }
 }
+function page() {
+  return fs
+    .readFileSync(path.join(__dirname, 'chat.html'), 'utf8')
+    .replaceAll('NONCE', randomUUID())
+    .replace('/* TREE_VIEW */', () => fs.readFileSync(path.join(__dirname,'tree-view.js'),'utf8'))
+    .replace('/* KATEX_STYLE */', () => fs.readFileSync(path.join(__dirname,'katex.css'),'utf8'))
+    .replace('/* KATEX_BUNDLE */', () => fs.readFileSync(path.join(__dirname,'katex.js'),'utf8') + '\n;')
+    .replace(
+      '/* MARKED_BUNDLE */',
+      () =>
+        fs.readFileSync(path.join(__dirname, 'marked.js'), 'utf8') + '\n;',
+    )
+}
+exports.Chat = Chat
 exports.activate = async (ctx) => {
   try {
     await require('./migrate-history').migrate(ctx)
@@ -1134,18 +1178,20 @@ exports.activate = async (ctx) => {
     v.window.showWarningMessage('旧对话索引迁移未完成：' + e.message)
   }
   require('./remote').activate(ctx)
-  const chat = new Chat(ctx)
-  drop.install(v, ctx, chat)
+  const Sessions = require('./sessions')
+  const manager = new Sessions(ctx, Chat, page)
+  drop.install(v, ctx, manager)
   ctx.subscriptions.push(
-    v.commands.registerCommand('remoteBridge.switchProject', () => chat.switchProject()),
-    v.commands.registerCommand('remoteBridge.manageCheckpoints', () => manage(chat)),
-    v.window.registerWebviewViewProvider('remoteBridge.chat', chat, {
+    v.commands.registerCommand('remoteBridge.switchProject', () => manager.switchProject()),
+    v.commands.registerCommand('remoteBridge.manageCheckpoints', () => manager.exclusive(manager.active, manage)),
+    v.window.registerWebviewViewProvider('remoteBridge.chat', manager, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
-    v.workspace.onDidChangeWorkspaceFolders(() => {
-      if (!projectUri(v)) projectUri.select(v, undefined)
-      chat.resetProject()
-    }),
-    { dispose: () => chat.close() },
+    v.workspace.onDidChangeWorkspaceFolders(() => manager.foldersChanged()),
+    v.workspace.onDidChangeConfiguration?.(e=>{
+      if (e.affectsConfiguration('remoteBridge.maxParallel')) manager.refresh()
+    }) || {dispose(){} },
+    { dispose: () => manager.dispose() },
   )
+  await manager.restore()
 }
