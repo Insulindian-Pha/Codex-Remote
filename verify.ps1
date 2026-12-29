@@ -1,14 +1,15 @@
 <#
 .SYNOPSIS
-    Windows verification runner for Codex & AGY Remote Bridge (Phase 1).
+    Windows verification runner for Codex & AGY Remote Bridge (Phase 1 + Phase 2).
 .DESCRIPTION
     Replaces verify.sh on Windows (compatible with Windows PowerShell 5.1 and PowerShell 7+).
-    Runs JS syntax checks, Python snapshot tests, Node unit/integration tests,
-    live MSIX Codex app-server handshake smoke test, and VSIX packaging verification.
+    Runs JS syntax checks, Python snapshot tests, Node unit/integration tests (Codex + AGY),
+    live MSIX Codex and live AGY ACP+MCP smoke tests, and VSIX packaging verification.
 #>
 [CmdletBinding()]
 param(
-    [switch]$SkipLiveCodex
+    [switch]$SkipLiveCodex,
+    [switch]$SkipLiveAgy
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,33 +68,29 @@ try {
     # -------------------------------------------------------------------------
     Write-Section "2. Python Snapshot Tests"
     $PyTests = @(
-        @{ Name = 'test-snapshot.py'; Optional = $false },
-        @{ Name = 'test-conflicts.py'; Optional = $false },
-        @{ Name = 'test-recovery.py'; Optional = $false },
-        @{ Name = 'test-snapshot-win.py'; Optional = $false }
+        'test-snapshot.py',
+        'test-conflicts.py',
+        'test-recovery.py',
+        'test-snapshot-win.py'
     )
-    $PyRan = 0
-    foreach ($Spec in $PyTests) {
-        $Path = Join-Path $RepoRoot $Spec.Name
+    foreach ($Name in $PyTests) {
+        $Path = Join-Path $RepoRoot $Name
         if (-not (Test-Path $Path)) {
-            if ($Spec.Optional) {
-                Write-Host "   (skip optional $($Spec.Name): not present)" -ForegroundColor DarkGray
-                continue
-            }
-            throw "Required Python test missing: $($Spec.Name)"
+            throw "Required Python test missing: $Name"
         }
-        Invoke-Checked "python $($Spec.Name)" { python $Path }
-        $PyRan++
+        Invoke-Checked "python $Name" { python $Path }
     }
-    $StepResults.Add("Python tests: PASS ($PyRan suites)")
+    $StepResults.Add("Python tests: PASS ($($PyTests.Count) suites)")
 
     # -------------------------------------------------------------------------
-    # 3. Node unit & Windows integration tests
+    # 3. Node unit & Windows integration tests (Phase 1 + Phase 2 AGY)
     # -------------------------------------------------------------------------
     Write-Section "3. Node.js Unit & Windows Integration Tests"
     $RequiredNodeTests = @(
         'test-targets-win.js',
-        'test-host-win.js'
+        'test-host-win.js',
+        'test-agy-mcp.js',
+        'test-agy-provider.js'
     )
     $UpstreamNodeTests = @(
         'test-paste.js',
@@ -121,19 +118,31 @@ try {
     $StepResults.Add("Node tests: PASS ($NodeRan suites)")
 
     # -------------------------------------------------------------------------
-    # 4. Live MSIX Codex app-server handshake smoke test
+    # 4. Live Smoke Tests (MSIX Codex app-server + AGY ACP & HTTP MCP bridge)
     # -------------------------------------------------------------------------
-    Write-Section "4. Live MSIX Codex app-server Smoke Test"
+    Write-Section "4. Live Smoke Tests (Codex + AGY)"
     if ($SkipLiveCodex) {
-        Write-Host "   (skipped via -SkipLiveCodex)" -ForegroundColor Yellow
+        Write-Host "   (skip test-live-codex.js via -SkipLiveCodex)" -ForegroundColor Yellow
         $StepResults.Add("Live Codex smoke: SKIPPED")
     } else {
-        $LiveTest = Join-Path $RepoRoot 'test-live-codex.js'
-        if (-not (Test-Path $LiveTest)) {
+        $LiveCodex = Join-Path $RepoRoot 'test-live-codex.js'
+        if (-not (Test-Path $LiveCodex)) {
             throw "Missing live Codex smoke test: test-live-codex.js"
         }
-        Invoke-Checked "node test-live-codex.js" { node $LiveTest }
+        Invoke-Checked "node test-live-codex.js" { node $LiveCodex }
         $StepResults.Add("Live Codex smoke: PASS")
+    }
+
+    if ($SkipLiveAgy) {
+        Write-Host "   (skip test-live-agy.js via -SkipLiveAgy)" -ForegroundColor Yellow
+        $StepResults.Add("Live AGY smoke: SKIPPED")
+    } else {
+        $LiveAgy = Join-Path $RepoRoot 'test-live-agy.js'
+        if (-not (Test-Path $LiveAgy)) {
+            throw "Missing live AGY smoke test: test-live-agy.js"
+        }
+        Invoke-Checked "node test-live-agy.js" { node $LiveAgy }
+        $StepResults.Add("Live AGY smoke: PASS")
     }
 
     # -------------------------------------------------------------------------
@@ -171,7 +180,14 @@ try {
         '[Content_Types].xml',
         'extension.vsixmanifest',
         'extension/package.json',
-        'extension/snapshot.py'
+        'extension/snapshot.py',
+        'extension/providers/index.js',
+        'extension/providers/codex.js',
+        'extension/providers/codex-bin.js',
+        'extension/providers/agy.js',
+        'extension/providers/agy-bin.js',
+        'extension/providers/agy-client.js',
+        'extension/providers/mcp-bridge.js'
     )
     foreach ($Req in $RequiredExact) {
         if ($Entries -notcontains $Req) {
@@ -179,9 +195,6 @@ try {
         }
     }
     $ProviderEntries = @($Entries | Where-Object { $_ -like 'extension/providers/*' })
-    if ($ProviderEntries.Count -eq 0) {
-        throw "VSIX missing extension/providers/* entries"
-    }
     $TargetEntries = @($Entries | Where-Object { $_ -like 'extension/targets/*' })
     if ($TargetEntries.Count -eq 0) {
         throw "VSIX missing extension/targets/* entries"

@@ -1,5 +1,5 @@
 'use strict'
-// One detached process per Codex thread. No TCP listener. Only the UI host
+// One detached process per thread (Codex or AGY). No TCP listener. Only the UI host
 // can authorize tools. While disconnected keep the model and its requests alive.
 const net = require('node:net')
 const fs = require('node:fs')
@@ -8,6 +8,7 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const readline = require('node:readline')
 const Client = require('./client')
+const { getProvider } = require('./providers')
 
 function endpointFor(dir, platform = process.platform) {
   if (platform === 'win32') {
@@ -32,6 +33,44 @@ function isPidAlive(pid) {
   }
 }
 
+function createRelayClient(m, cwd, event, invoke) {
+  const providerId = typeof m.provider === 'string' && m.provider.trim() ? m.provider.trim() : 'codex'
+  if (providerId === 'codex') {
+    return {
+      providerId: 'codex',
+      client: new Client(m.exe, m.node, cwd, event, invoke, {
+        promptContext: m.promptContext,
+      }),
+    }
+  }
+  const provider = getProvider(providerId)
+  const settingKey = provider.settingKey || providerId + 'Path'
+  const syntheticConfig = {
+    inspect: (k) => {
+      if (k === settingKey || k === 'codexPath' || k === 'agyPath') {
+        return { globalValue: m.exe }
+      }
+      if (k === 'nodePath') return { globalValue: m.node }
+      return null
+    },
+    get: (k, d) => {
+      if (k === settingKey) return m.exe || d
+      if (k === 'nodePath') return m.node || d
+      return d
+    },
+  }
+  const client = provider.createClient({
+    config: syntheticConfig,
+    exe: m.exe,
+    node: m.node,
+    cwd,
+    onEvent: event,
+    invoke,
+    promptContext: m.promptContext,
+  })
+  return { providerId: provider.id, client }
+}
+
 function startRelay() {
   const dir = process.cwd()
   const endpoint = endpointFor(dir)
@@ -40,7 +79,7 @@ function startRelay() {
     process.umask(0o077)
   }
 
-  let socket, client, active, last, usage, metadata, timer
+  let socket, client, providerId = 'codex', active, last, usage, metadata, timer
   let seq = 0
   let connected = false
   let quitting = false
@@ -142,17 +181,18 @@ function startRelay() {
     if (m.op === 'start') {
       if (client) throw Error('已有会话')
       connected = true
-      client = new Client(
-        m.exe,
-        m.node,
+      const created = createRelayClient(
+        m,
         path.join(dir, 'empty'),
         event,
         (...args) => call('tool', args),
-        { promptContext: m.promptContext },
       )
+      providerId = created.providerId
+      client = created.client
       client.askQuestions = (p) => call('question', [p])
       await client.start(m.resumeId, m.forkThrough, m.project, m.promptContext)
       return {
+        provider: providerId,
         threadId: client.threadId,
         turns: client.turns,
         label: client.label,
@@ -169,6 +209,7 @@ function startRelay() {
       })
       connected = true
       return {
+        provider: providerId,
         threadId: client.threadId,
         label: client.label,
         selection: client.selection,
@@ -253,4 +294,4 @@ if (require.main === module) {
   startRelay()
 }
 
-module.exports = { endpointFor, readyFileFor, isPidAlive, startRelay }
+module.exports = { endpointFor, readyFileFor, isPidAlive, createRelayClient, startRelay }

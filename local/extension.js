@@ -6,7 +6,7 @@ const v = require('vscode'),
   fs = require('node:fs')
 const { randomUUID } = require('node:crypto')
 const pkg = require('./package.json')
-const { getProvider, resolveProviderName } = require('./providers')
+const { getProvider, listProviders, resolveProviderName } = require('./providers')
 const drop = require('./drop')
 const {manage, acknowledge} = require('./maintenance')
 const { track } = require('./trace')
@@ -60,6 +60,7 @@ class Chat {
   constructor(ctx) {
     this.mode = 'ask'
     this.generation = 0
+    this.providerId = null
     this.commandRules = new Set()
     this.preferences = ctx.workspaceState
     this.state = ctx.globalState
@@ -67,9 +68,34 @@ class Chat {
     this.history = new History(this.state)
     this.restoreMode()
   }
-  activeProvider() {
+  activeProvider(overrideId) {
     const cfg = v.workspace.getConfiguration('remoteBridge')
-    return getProvider(resolveProviderName(cfg))
+    const id =
+      overrideId ||
+      this.session?.providerId ||
+      this.task?.provider ||
+      this.providerId ||
+      resolveProviderName(cfg)
+    return getProvider(id)
+  }
+  isProviderLocked() {
+    return Boolean(
+      this.task?.started ||
+        this.session?.resumeId ||
+        this.session?.points?.length ||
+        this.busy ||
+        this.switching,
+    )
+  }
+  publishProvider() {
+    const provider = this.activeProvider()
+    this.post('provider', {
+      id: provider.id,
+      label: provider.label,
+      capabilities: provider.capabilities,
+      locked: this.isProviderLocked(),
+      available: listProviders().map(({ id, label }) => ({ id, label })),
+    })
   }
   rows(workspace) {
     const groups = this.checkpoints.conversations(workspace, this.history.list(workspace))
@@ -99,7 +125,13 @@ class Chat {
       total: rows.length,
       rows: rows
         .slice(0, all ? rows.length : 3)
-        .map(({ id, title, time, pinned }) => ({ id, title, time, pinned })),
+        .map(({ id, title, time, pinned, provider }) => ({
+          id,
+          title,
+          time,
+          pinned,
+          provider: provider || 'codex',
+        })),
     })
   }
   restoreMode() {
@@ -216,6 +248,9 @@ class Chat {
     const current = await remote('info')
     if (this.busy || current.workspace !== info.workspace) return
     this.close()
+    const choiceProvider = choice.provider || 'codex'
+    this.providerId = choiceProvider
+    if (this.task) this.task.provider = choiceProvider
     const s = (this.session = {
       dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cbr-')),
       resumeId: choice.redo ? undefined : choice.id,
@@ -223,8 +258,10 @@ class Chat {
       extras: choice.extras,
       workspace: info.workspace,
       options: choice.options,
+      providerId: choiceProvider,
     })
     this.busy = true
+    this.publishProvider()
     this.post('reset', '')
     this.post('loading', '正在恢复对话…')
     try {
@@ -232,7 +269,7 @@ class Chat {
       if (this.session !== s) return
       const messages = transcript(s.client.turns)
       if (!messages.length && !s.redo)
-        throw Error('该线程未返回历史消息，请检查本机 Codex 会话是否仍存在')
+        throw Error('该线程未返回历史消息，请检查本机 ' + (s.provider?.label || 'AI') + ' 会话是否仍存在')
       await this.checkpoints.replay(this, s)
       this.checkpoints.publish(this,s)
     } catch (e) {
@@ -289,8 +326,7 @@ class Chat {
       if (this.pendingApproval) this.post('approvalRequest', this.pendingApproval.data)
       this.post('directRestore', this.directRestore(projectUri(v)?.toString()))
       this.loaded = true
-      const provider = this.session?.provider || this.activeProvider()
-      this.post('provider', { id: provider.id, label: provider.label, capabilities: provider.capabilities })
+      this.publishProvider()
       this.showHost()
       this.showHome()
       this.post('mode', this.mode)
@@ -314,14 +350,28 @@ class Chat {
         'workbench.action.openSettings',
         '@ext:' + pkg.publisher + '.' + pkg.name,
       )
+    if (m.type === 'setProvider' && !this.isProviderLocked()) {
+      const next = getProvider(m.provider)
+      if (this.session) this.close()
+      this.providerId = next.id
+      if (this.task) this.task.provider = next.id
+      this.publishProvider()
+      this.post('model', '默认模型')
+      this.post('fastMode', false)
+      return
+    }
     if (m.type === 'model' && !this.busy) this.pickModel()
     if (m.type === 'selectModel' && !this.busy) {
       const s = this.session
       const item = s?.catalog?.find((x) => x.id === m.model)
       if (!item || !item.levels.includes(m.effort)) return
+      const provider = s.provider || this.activeProvider()
       s.options = {
-        model: item.id, effort: m.effort,
-        serviceTier: m.fast === true && item.fastTier ? item.fastTier : 'default',
+        model: item.id,
+        effort: m.effort,
+        ...(provider.capabilities.supportsFastTier
+          ? { serviceTier: m.fast === true && item.fastTier ? item.fastTier : 'default' }
+          : {}),
       }
     }
     if (m.type === 'suggest' && !this.busy)
@@ -335,9 +385,10 @@ class Chat {
       )
     if (m.type === 'pauseGoal' && !this.busy && this.session?.goalActive) {
       const s = this.session
+      const provider = s.provider || this.activeProvider()
+      if (!provider.capabilities.supportsGoals) return
       this.busy = true
       try {
-        const provider = s.provider || this.activeProvider()
         await provider.setGoal(s.client, { threadId: s.threadId, status: 'paused' })
         if (this.session === s) {
           s.goalActive = false
@@ -353,6 +404,7 @@ class Chat {
       this.clearQuestion()
       this.finishApproval(this.pendingApproval?.data.id)
       const s = this.session
+      if (s) s.queuedFollowup = null
       if (s?.turn) {
         s.cancelled = true
         if (s.job) remote('stop', s.job).catch(() => {})
@@ -449,7 +501,7 @@ class Chat {
         if (this.session !== s) return
         s.catalog = items
       }
-      if (!s.catalog.length) throw Error('Codex 未返回可选模型')
+      if (!s.catalog.length) throw Error((s.provider?.label || 'AI') + ' 未返回可选模型')
       this.post('catalog', {
         items: s.catalog,
         current: s.options || s.client.selection,
@@ -507,8 +559,14 @@ class Chat {
       return v.window.showInformationMessage('请先等待当前操作结束，再选择回答。')
     this.clearQuestion()
     if (!s.turn) return this.ask(value, '', [], true)
+    const provider = s.provider || this.activeProvider()
+    if (!provider.capabilities.supportsSteer) {
+      s.queuedFollowup = value
+      this.post('choiceSent', value)
+      this.post('loading', '已排队，将在本轮结束后发送…')
+      return
+    }
     try {
-      const provider = s.provider || this.activeProvider()
       await provider.steerTurn(s.client, {
         threadId: s.threadId,
         expectedTurnId: turn,
@@ -602,7 +660,11 @@ class Chat {
     let next
     try {
       if (previous) {
-        next = {...previous,dir:fs.mkdtempSync(path.join(os.tmpdir(),'cbr-'))}
+        next = {
+          ...previous,
+          providerId: previous.providerId || s.providerId || this.providerId,
+          dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cbr-')),
+        }
         await this.init(next,s)
         if (next.goalActive || next.client.turns.length !== previous.ids.length ||
           next.client.turns.some((t,i)=>t.id !== previous.ids[i]))
@@ -622,12 +684,26 @@ class Chat {
         const current = this.session
         if (!s.points.length || !current.points.length) await this.checkpoints.setEmpty(current)
         if (current.points.length)
-          await this.history.remember(current.workspace,current.threadId,current.label || '检查点',current.options)
+          await this.history.remember(
+            current.workspace,
+            current.threadId,
+            current.label || '检查点',
+            current.options,
+            current.providerId || current.provider?.id,
+          )
         this.review = null
         this.restoreMode()
         this.post('mode',this.mode)
         this.post('model',current.options ? [current.options.model,current.options.effort].filter(Boolean).join(' · ') : current.client.label)
-        this.post('fastMode',['priority','fast'].includes(current.options?.serviceTier ?? current.client.selection.serviceTier))
+        this.post(
+          'fastMode',
+          Boolean(
+            current.provider?.capabilities?.supportsFastTier &&
+              ['priority', 'fast'].includes(
+                current.options?.serviceTier ?? current.client.selection?.serviceTier,
+              ),
+          ),
+        )
         await this.checkpoints.replay(this,current)
         this.checkpoints.publish(this,current)
         this.showHome()
@@ -766,6 +842,7 @@ class Chat {
       next = {
         dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cbr-')),
         workspace: s.workspace,
+        providerId: s.providerId || s.provider?.id || this.providerId,
         options: pin || switching ? branch.options : redo ? s.redo.options : s.options,
         resumeId: length ? source : undefined,
         forkThrough: fork && length ? expected[length-1] : undefined,
@@ -810,7 +887,7 @@ class Chat {
       this.post('taskMode','')
       const current = this.session
       this.rememberRestore(current,applied,{
-        workspace:s.workspace,options:s.options,resumeId:s.points.length ? s.threadId : undefined,
+        workspace:s.workspace,providerId:s.providerId || s.provider?.id,options:s.options,resumeId:s.points.length ? s.threadId : undefined,
         redo:s.redo,extras:s.extras,ids:s.points.map(p=>p.id),
       })
       if (fork) {
@@ -818,12 +895,27 @@ class Chat {
       }
       if (fork || applied.retained || (redo && trailing.length)) await this.checkpoints.save(current)
       this.post('model', current.options ? [current.options.model,current.options.effort].filter(Boolean).join(' · ') : current.client.label)
-      this.post('fastMode', ['priority','fast'].includes(current.options?.serviceTier ?? current.client.selection.serviceTier))
+      this.post(
+        'fastMode',
+        Boolean(
+          current.provider?.capabilities?.supportsFastTier &&
+            ['priority', 'fast'].includes(
+              current.options?.serviceTier ?? current.client.selection?.serviceTier,
+            ),
+        ),
+      )
       this.review = null
       this.post('changes',null)
       await this.checkpoints.replay(this,current,!switching && !forkAfter)
       if (!length || !s.points.length) await this.checkpoints.setEmpty(current)
-      if (length) await this.history.remember(current.workspace,current.threadId,transcript(current.client.turns)[0]?.text || '检查点',current.options)
+      if (length)
+        await this.history.remember(
+          current.workspace,
+          current.threadId,
+          transcript(current.client.turns)[0]?.text || '检查点',
+          current.options,
+          current.providerId || current.provider?.id,
+        )
       this.showHome()
       this.checkpoints.publish(this,current)
       const last = current.points.at(-1)
@@ -847,7 +939,15 @@ class Chat {
     fs.rm(s.dir, { recursive:true, force:true, maxRetries:3 }, () => {})
   }
   async reconnect(record) {
-    const s = this.session = {dir:record.dir,workspace:record.workspace,recover:record}
+    const providerId = record.provider || 'codex'
+    this.providerId = providerId
+    if (this.task) this.task.provider = providerId
+    const s = (this.session = {
+      dir: record.dir,
+      workspace: record.workspace,
+      recover: record,
+      providerId,
+    })
     const t = this.task
     t.started = record.started
     this.busy = true
@@ -864,7 +964,7 @@ class Chat {
     }
     this.checkpoints.publish(this,s)
     if (!this.history.list(s.workspace).some(row=>row.id===s.threadId))
-      await this.history.remember(s.workspace,s.threadId,t.title,s.options)
+      await this.history.remember(s.workspace,s.threadId,t.title,s.options,providerId)
     if (last && !active) {
       t.unread = true
       if (client.turns.at(-1)?.status==='failed') t.failure = true
@@ -890,7 +990,8 @@ class Chat {
     s.workspace = info.workspace
     s.rootPath = info.rootPath
     const cfg = v.workspace.getConfiguration('remoteBridge')
-    const provider = (s.provider = this.activeProvider())
+    const provider = (s.provider = this.activeProvider(s.providerId))
+    s.providerId = provider.id
     const promptContext = getPromptContext(uri)
     const invoke = async (name, args, turn, authorize) => {
       await waitForRoot(this.task,()=>this.session===s && !s.cancelled && s.turn===turn)
@@ -972,20 +1073,42 @@ class Chat {
         done.catch(e=>this.post('error',e.message)).finally(() => {
           if (this.session !== s || s.turn) return
           this.busy = false
+          const queuedFollowup = !s.cancelled && !this.task?.stopping ? s.queuedFollowup : null
+          s.queuedFollowup = null
+          if (queuedFollowup) {
+            this.ask(queuedFollowup, '', [], true)
+            return
+          }
           this.post('idle', '等待输入')
         })
       }
     }
-    const c = (s.client = provider.createClient({
-      task: this.task,
-      session: s,
-      registry: this.task?.manager?.background,
-      config: cfg,
-      cwd,
-      onEvent,
-      invoke,
-      promptContext,
-    }))
+    const bg = this.task?.manager?.background
+    const useBackground = Boolean(
+      this.task &&
+        bg &&
+        provider.capabilities.supportsBackgroundRelay &&
+        (s.recover || bg.enabled()),
+    )
+    const binSettings =
+      typeof provider.inspectBinarySettings === 'function'
+        ? provider.inspectBinarySettings(cfg)
+        : {
+            bin: cfg.inspect(provider.settingKey || provider.id + 'Path')?.globalValue || '',
+            node: cfg.inspect('nodePath')?.globalValue || 'node',
+          }
+    const c = (s.client = useBackground
+      ? bg.client(this.task, s, binSettings.bin, binSettings.node, cwd, onEvent, invoke, provider.id)
+      : provider.createClient({
+          task: this.task,
+          session: s,
+          registry: null,
+          config: cfg,
+          cwd,
+          onEvent,
+          invoke,
+          promptContext,
+        }))
     c.askQuestions = async ({ turnId, questions }) => {
       const answers = Object.create(null)
       const current = () => this.session === s && s.turn === turnId && !s.cancelled
@@ -1024,8 +1147,16 @@ class Chat {
     }
     s.ready = true
     if (this.session === s) {
-      this.post('provider', { id: provider.id, label: provider.label, capabilities: provider.capabilities })
-      this.post('fastMode', ['priority', 'fast'].includes(s.options?.serviceTier ?? c.selection.serviceTier))
+      this.publishProvider()
+      this.post(
+        'fastMode',
+        Boolean(
+          provider.capabilities.supportsFastTier &&
+            ['priority', 'fast'].includes(
+              s.options?.serviceTier ?? c.selection?.serviceTier,
+            ),
+        ),
+      )
       this.post(
         'model',
         s.options
@@ -1048,6 +1179,41 @@ class Chat {
       )
     try {
       const uri = projectUri(v)
+      const cfg = v.workspace.getConfiguration('remoteBridge')
+      const provider = this.activeProvider()
+      let resolvedBin = null
+      try {
+        resolvedBin = provider.resolveBinary?.(cfg)
+      } catch (e) {
+        resolvedBin = { error: e.message }
+      }
+      let target = null
+      try {
+        target = remoteMod.targetInfo?.(uri)
+      } catch {}
+      const caps = Object.entries(provider.capabilities || {})
+        .filter(([, val]) => val)
+        .map(([k]) => k)
+      const diagLines = [
+        '### 诊断摘要',
+        '- **AI 后端**：' + provider.label + ' (`' + provider.id + '`)',
+        '- **可执行文件**：' +
+          (resolvedBin?.error
+            ? '解析失败：' + resolvedBin.error
+            : (resolvedBin?.displayPath || resolvedBin?.command || '未知') +
+              (resolvedBin?.source ? '（来源：' + resolvedBin.source + '）' : '')),
+        '- **桥接模式**：' +
+          (provider.id === 'agy'
+            ? 'ACP stdio + 内置 loopback HTTP MCP (`remote_bridge`)'
+            : 'Codex App Server stdio dynamicTools'),
+        '- **能力集**：' + (caps.join(', ') || '默认'),
+        '- **目标工作区**：' +
+          (target
+            ? `${target.locality} / ${target.os} / shell=${target.shell}` +
+              (target.remoteName ? ` (${target.remoteName})` : '')
+            : host(uri) + ' · ' + displayPath(uri)),
+      ]
+      this.post('end', diagLines.join('\n'))
       const { workspace } = await remote('info')
       const list = await call({
         name: 'remote_list',
@@ -1109,10 +1275,12 @@ class Chat {
       if (!s) {
         s = this.session = {
           dir: fs.mkdtempSync(path.join(os.tmpdir(), 'cbr-')),
+          providerId: this.task?.provider || this.providerId,
         }
         await this.init(s)
       }
       if (s !== this.session) return
+      this.publishProvider()
       const active = v.window.activeTextEditor?.document.uri
       const file =
         active && uriKey(v.workspace.getWorkspaceFolder(active)?.uri) === uriKey(s.workspace)
@@ -1186,14 +1354,15 @@ class Chat {
       await this.checkpoints.promoteEmpty(s)
         .catch(e => this.post('error', '分支索引保存失败：' + e.message))
       await this.history
-        .remember(s.workspace, s.threadId, text, s.options)
+        .remember(s.workspace, s.threadId, text, s.options, s.providerId || provider.id)
         .catch((e) => this.post('error', '历史索引保存失败：' + e.message))
       this.showHome()
       this.task?.refresh()
     } catch (e) {
       if (s !== this.session) return
+      const activeLabel = s.provider?.label || this.activeProvider().label
       this.post('error',e.message.startsWith('未能创建检查点') ? e.message :
-        e.message + ' · 请检查当前工作区及本机 Codex 登录状态')
+        e.message + ' · 请检查当前工作区及本机 ' + activeLabel + ' 登录状态')
       this.close()
     }
   }

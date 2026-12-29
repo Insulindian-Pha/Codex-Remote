@@ -88,17 +88,19 @@ class History {
     } else if (choice.action === 'pin') changes.pinned = !row.pinned
     await this.state.update(row.key, { ...this.state.get(row.key, {}), ...changes })
   }
-  async remember(workspace, id, text, options) {
+  async remember(workspace, id, text, options, provider) {
     const key = indexKey(workspace)
     const rows = this.state.get(key, [])
     const previous = rows.find((x) => x.id === id && x.workspace === workspace)
     const title = previous?.title || text.trim().split('\n')[0].slice(0, 90)
+    const resolvedProvider = provider || previous?.provider
     const item = {
       workspace,
       id,
       title,
       time: Date.now(),
       options: options || previous?.options,
+      ...(resolvedProvider ? { provider: resolvedProvider } : {}),
     }
     await this.state.update(key, [
       item,

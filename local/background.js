@@ -57,6 +57,7 @@ function describe(t) {
     readonly: t.readonly,
     title: t.title,
     started: t.started,
+    provider: t.provider || t.chat.session?.provider?.id || t.chat.providerId || 'codex',
     options: t.chat.session?.options,
     resumeId:
       t.chat.session?.resumeId || t.started || t.chat.session?.points?.length
@@ -66,8 +67,12 @@ function describe(t) {
 }
 
 class RemoteClient {
-  constructor(registry, t, s, exe, node, cwd, event, invoke) {
+  constructor(registry, t, s, exe, node, cwd, event, invoke, providerId = 'codex') {
     Object.assign(this, { registry, t, s, exe, node, cwd, event, invoke })
+    this.providerId =
+      typeof providerId === 'string' && providerId.trim()
+        ? providerId.trim()
+        : s?.providerId || t?.provider || 'codex'
     this.pending = new Map()
     this.n = 0
     this.buffer = []
@@ -127,7 +132,7 @@ class RemoteClient {
       } catch {
         return this.fail(Error('后台消息格式异常'))
       }
-      if (m.id) {
+      if (m.id != null) {
         const row = this.pending.get(m.id)
         if (!row) return
         this.pending.delete(m.id)
@@ -214,6 +219,7 @@ class RemoteClient {
           }
         : {
             op: 'start',
+            provider: this.providerId,
             exe: this.exe,
             node: this.node,
             resumeId,
@@ -223,6 +229,7 @@ class RemoteClient {
           },
     )
     Object.assign(this, {
+      providerId: r.provider || this.providerId,
       threadId: r.threadId,
       selection: r.selection,
       label: r.label,
@@ -258,10 +265,12 @@ class RemoteClient {
         scanOptions,
         promptLabel,
         taskMode,
+        provider: this.providerId,
         sharing: this.t.sharing,
       }
       write(this.file, {
         ...describe(this.t),
+        provider: this.providerId,
         threadId: this.threadId,
         dir: this.s.dir,
       })
@@ -318,9 +327,12 @@ class Registry {
         v.workspace.getConfiguration('remoteBridge').get('background', false),
     )
   }
-  client(t, s, ...args) {
-    if (!s.recover && !this.enabled()) return new Client(...args)
-    return new RemoteClient(this, t, s, ...args)
+  client(t, s, exe, node, cwd, event, invoke, providerId) {
+    const resolvedProvider = providerId || s?.providerId || t?.provider || 'codex'
+    if (!s.recover && !this.enabled()) {
+      return new Client(exe, node, cwd, event, invoke)
+    }
+    return new RemoteClient(this, t, s, exe, node, cwd, event, invoke, resolvedProvider)
   }
   saveQueue(queue) {
     if (!this.root || this.loading) return

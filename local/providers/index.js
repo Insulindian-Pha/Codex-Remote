@@ -11,7 +11,27 @@ function registerProvider(provider) {
   return provider
 }
 
+function ensureBuiltins() {
+  if (!registry.has('codex')) {
+    registerProvider(new CodexProvider())
+  }
+  if (!registry.has('agy')) {
+    try {
+      const agyMod = require('./agy')
+      const AgyProvider = agyMod.AgyProvider || agyMod
+      if (typeof AgyProvider === 'function') {
+        registerProvider(new AgyProvider())
+      } else if (AgyProvider && typeof AgyProvider.id === 'string') {
+        registerProvider(AgyProvider)
+      }
+    } catch (e) {
+      if (e?.code !== 'MODULE_NOT_FOUND') throw e
+    }
+  }
+}
+
 function getProvider(name = 'codex') {
+  ensureBuiltins()
   const id = typeof name === 'string' && name.trim() ? name.trim() : 'codex'
   const found = registry.get(id)
   if (!found) throw Error('未知的 AI 提供者：' + id)
@@ -19,6 +39,7 @@ function getProvider(name = 'codex') {
 }
 
 function listProviders() {
+  ensureBuiltins()
   return [...registry.values()].map((p) => ({
     id: p.id,
     label: p.label,
@@ -27,6 +48,7 @@ function listProviders() {
 }
 
 function resolveProviderName(config) {
+  ensureBuiltins()
   const raw = config?.get?.('provider', 'codex')
   if (typeof raw === 'string' && registry.has(raw.trim())) {
     return raw.trim()
@@ -34,7 +56,7 @@ function resolveProviderName(config) {
   return 'codex'
 }
 
-registerProvider(new CodexProvider())
+ensureBuiltins()
 
 module.exports = {
   registerProvider,

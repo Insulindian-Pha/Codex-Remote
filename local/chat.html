@@ -974,11 +974,16 @@
       #taskRows .wait { background:var(--vscode-editorWarning-foreground,#e7b452) }
       #taskRows .failed { background:var(--vscode-errorForeground,#ee765e) }
       #taskRows .unread { font-weight:650; color:var(--vscode-textLink-foreground) }
+      #providerSwitch { display:inline-flex; align-items:center; gap:2px; padding:2px; border-radius:99px; border:1px solid var(--line); background:var(--soft); flex:none; }
+      #providerSwitch button { min-height:20px; padding:1px 7px; border-radius:99px; font-size:11px; color:var(--muted); }
+      #providerSwitch button.active { background:var(--vscode-editor-background, #222); color:var(--fg); font-weight:600; box-shadow:0 1px 2px #0002; }
+      .providerTag { font-style:normal; font-size:10px; line-height:1.4; padding:0 5px; border-radius:99px; background:var(--soft); color:var(--muted); flex:none; }
     </style>
   </head>
   <body>
     <header>
       <span class="ellipsis" id="title">聊天</span
+      ><span id="providerSwitch" role="group" aria-label="切换 AI 后端"><button id="prov-codex" class="active" aria-pressed="true" title="使用 Codex 后端">Codex</button><button id="prov-agy" aria-pressed="false" title="使用 AGY (Antigravity) 后端">AGY</button></span
       ><span id="branchNav" hidden><button id="branchPrev" aria-label="上一个分支">‹</button><button id="branches" title="切换对话分支" aria-label="切换对话分支" hidden></button><button id="branchNext" aria-label="下一个分支">›</button></span><button id="jump" hidden title="回到底部" aria-label="回到底部"></button
       ><button id="recent" aria-expanded="false" aria-controls="recentPanel" title="历史对话" aria-label="历史对话"></button
       ><button id="settings" title="扩展设置"></button
@@ -1458,9 +1463,11 @@
         slider.max = String(levels.length - 1)
         q('#track').hidden = levels.length < 2
         q('#restore').disabled = levels.length < 2
-        lightning.disabled = !item.fastTier
+        const supportsFast = currentProvider.capabilities?.supportsFastTier !== false
+        lightning.hidden = !supportsFast
+        lightning.disabled = !supportsFast || !item.fastTier
         const fast = commit ? !q('#modelBolt').hidden : ['fast', 'priority'].includes(tier ?? item.defaultTier)
-        illuminate(!!item.fastTier && fast)
+        illuminate(supportsFast && !!item.fastTier && fast)
         q('#ticks').replaceChildren()
         for (const value of levels) make('i', '', q('#ticks'))
         const index = levels.indexOf(preferred ?? item.default)
@@ -1601,6 +1608,44 @@
         closeHistory()
         if (!busy) api.postMessage({type:'manageHistory'})
       }
+      let currentProvider = {
+        id: 'codex',
+        label: 'Codex',
+        locked: false,
+        capabilities: { supportsGoals: true, supportsFastTier: true, supportsSteer: true },
+      }
+      const providerButtons = { codex: q('#prov-codex'), agy: q('#prov-agy') }
+      function renderProviderSwitch() {
+        const locked = Boolean(currentProvider.locked || busy)
+        const activeId = currentProvider.id || 'codex'
+        for (const [id, btn] of Object.entries(providerButtons)) {
+          const active = id === activeId
+          btn.className = active ? 'active' : ''
+          btn.setAttribute('aria-pressed', String(active))
+          btn.disabled = locked && !active
+          btn.title = locked && !active
+            ? '已开始的对话锁定后端；点击新建可切换'
+            : '使用 ' + (id === 'agy' ? 'AGY (Antigravity)' : 'Codex') + ' 后端'
+        }
+        const caps = currentProvider.capabilities || {}
+        if (caps.supportsFastTier === false) {
+          lightning.hidden = true
+          lightning.disabled = true
+          illuminate(false)
+        } else {
+          lightning.hidden = false
+        }
+        if (caps.supportsGoals === false && taskMode === 'goal' && !activeGoal) {
+          showTask('')
+        }
+      }
+      for (const [id, btn] of Object.entries(providerButtons)) {
+        btn.onclick = () => {
+          if (currentProvider.locked || busy || currentProvider.id === id) return
+          api.postMessage({ type: 'setProvider', provider: id })
+        }
+      }
+      renderProviderSwitch()
       function recentButton(row, list) {
         const b = make('button', '', list)
         make('span', (row.pinned ? '★ ' : '') + row.title, b).className = 'ellipsis'
@@ -1609,7 +1654,10 @@
           : minutes < 1440 ? Math.floor(minutes / 60) + ' 小时前'
           : Math.floor(minutes / 1440) + ' 天前'
         make('small', row.state || age, b)
-        b.title = row.title
+        if (row.provider) {
+          make('i', row.provider === 'agy' ? 'AGY' : 'Codex', b).className = 'providerTag'
+        }
+        b.title = row.title + (row.provider ? ' · ' + (row.provider === 'agy' ? 'AGY' : 'Codex') : '')
         b.onclick = () => {
           closeHistory()
           api.postMessage({ type: 'recent', id: row.id })
@@ -1818,6 +1866,7 @@
         if (busy) closeBranches()
         directButton.disabled = busy || permission.disabled
         branches.disabled = busy
+        renderProviderSwitch()
         for (const id of ['#branchPrev','#branchNext']) q(id).disabled = busy || !q(id).targetBranch
         q('#undoRestore').disabled = busy
         q('#reviewDock').setAttribute('data-busy',String(busy))
@@ -2073,7 +2122,8 @@
           addRow('folder', '文件夹', '引用整个目录路径', () => chooseRef('folder'))
           addRow('mark', '当前文件', '引用正在编辑的文件', () => chooseRef('editor'))
           addRow('folder', '项目根目录', './', () => chooseRef('path', './'))
-          addRow('goal', '目标', activeGoal ? '暂停当前目标' : taskMode === 'goal' ? '取消设置目标' : '设置要持续追求的目标', () => toggleTask('goal'))
+          if (currentProvider.capabilities?.supportsGoals !== false)
+            addRow('goal', '目标', activeGoal ? '暂停当前目标' : taskMode === 'goal' ? '取消设置目标' : '设置要持续追求的目标', () => toggleTask('goal'))
           addRow('plan', '计划模式', taskMode === 'plan' ? '关闭计划模式' : '开启计划模式', () => toggleTask('plan'))
           highlight(0)
         }
@@ -2883,7 +2933,8 @@
           const caption = make('span','',b)
           caption.className = 'caption'
           make('span',(r.unread?'● ':'')+r.title,caption).className = 'ellipsis'+(r.unread?' unread':'')
-          make('small',(r.readonly?'只读 · ':r.tree?'工作树 · ':'')+r.project,caption).className = 'ellipsis'
+          const provPrefix = r.provider ? (r.provider === 'agy' ? 'AGY · ' : 'Codex · ') : ''
+          make('small',provPrefix+(r.readonly?'只读 · ':r.tree?'工作树 · ':'')+r.project,caption).className = 'ellipsis'
           const state = make('small',r.state,b)
           if (r.started && r.state==='运行中') times.push(()=>{
             const secs = Math.max(0, Math.floor((Date.now()-r.started)/1000))
@@ -2923,9 +2974,17 @@
           q('#pictures').replaceChildren(...d.thumbnails)
           if (!d.active && !activeGoal) showTask(d.mode)
         }
+        if (data.provider) {
+          currentProvider = {
+            ...currentProvider,
+            id: data.provider,
+            locked: Boolean(data.locked || data.started),
+          }
+          renderProviderSwitch()
+        }
         if (data.model?.model) {
           label(data.model.model,data.model.effort)
-          illuminate(data.model.serviceTier==='priority')
+          illuminate(currentProvider.capabilities?.supportsFastTier !== false && data.model.serviceTier==='priority')
         }
         busy = data.busy
         refresh()
@@ -2934,8 +2993,15 @@
       window.addEventListener('message', ({data})=>receiveEvent(data))
       function receiveEvent({type,text,time}) {
         if (type==='provider') {
-          if (text?.label) {
-            box.setAttribute('aria-label', '发送给 ' + text.label)
+          if (text) {
+            currentProvider = {
+              id: text.id || 'codex',
+              label: text.label || (text.id === 'agy' ? 'AGY' : 'Codex'),
+              locked: Boolean(text.locked),
+              capabilities: text.capabilities || currentProvider.capabilities,
+            }
+            box.setAttribute('aria-label', '发送给 ' + currentProvider.label)
+            renderProviderSwitch()
           }
           return
         }

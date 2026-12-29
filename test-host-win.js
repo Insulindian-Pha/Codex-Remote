@@ -160,6 +160,7 @@ async function testPackageJson() {
   assert.equal(pkg.name, 'codex-agy-remote-bridge')
   assert.equal(pkg.publisher, 'local-dev')
   assert.equal(pkg.displayName, 'Codex & AGY Remote Bridge')
+  assert.equal(pkg.version, '0.14.0')
   assert.deepEqual(pkg.extensionKind, ['ui'])
   assert.equal(pkg.dependencies, undefined)
   const props = pkg.contributes.configuration.properties
@@ -167,11 +168,12 @@ async function testPackageJson() {
   assert.deepEqual(props['remoteBridge.windowsShell'].enum, ['powershell', 'git-bash'])
   assert.equal(props['remoteBridge.windowsShell'].default, 'powershell')
   assert.equal(props['remoteBridge.gitBashPath'].default, '')
-  assert.deepEqual(props['remoteBridge.provider'].enum, ['codex'])
+  assert.deepEqual(props['remoteBridge.provider'].enum, ['codex', 'agy'])
   assert.equal(props['remoteBridge.provider'].default, 'codex')
   assert.equal(props['remoteBridge.codexPath'].default, 'codex')
+  assert.equal(props['remoteBridge.agyPath'].default, '')
   assert.equal(props['remoteBridge.maxParallel'].default, 3)
-  console.log('[PASS] package.json identity & Windows settings')
+  console.log('[PASS] package.json identity & Phase 2 Windows/AGY settings')
 }
 
 async function testCodexBinResolver() {
@@ -338,10 +340,25 @@ async function testProviderRegistry() {
   assert.equal(sec.bin, 'C:\\good\\codex.exe')
   assert.equal(sec.node, 'node')
 
+  // Phase 2: verify AGY provider is registered alongside Codex
+  assert.ok(providers.some((p) => p.id === 'agy'), 'providers/index.js must register agy')
+  const agy = getProvider('agy')
+  assert.equal(agy.id, 'agy')
+  assert.equal(agy.capabilities.supportsDynamicTools, true)
+  assert.equal(agy.capabilities.supportsRemoteSSH, true)
+  assert.equal(agy.capabilities.supportsFork, true)
+  assert.equal(agy.capabilities.supportsSteer, false)
+  assert.equal(agy.capabilities.supportsGoals, false)
+  assert.equal(agy.capabilities.supportsReasoningEffort, true)
+  assert.equal(agy.capabilities.supportsFastTier, false)
+  assert.equal(agy.capabilities.supportsBackgroundRelay, true)
+  assert.equal(agy.capabilities.supportsImages, true)
+  assert.equal(resolveProviderName({ get: () => 'agy' }), 'agy')
+
   // Phase 2 extensibility: registering a mock provider works cleanly
   registerProvider({ id: 'mock-agy', label: 'AGY', capabilities: { supportsDynamicTools: false } })
   assert.equal(getProvider('mock-agy').label, 'AGY')
-  console.log('[PASS] Provider seam & CodexProvider capabilities')
+  console.log('[PASS] Provider seam & Codex/AGY provider registry')
 }
 
 async function testDirectClientAndPromptContext() {
@@ -679,6 +696,7 @@ async function testDoctorAndExtensionWiring() {
   }
   const remoteStub = {
     host: () => '本机',
+    targetInfo: () => ({ locality: 'local', os: 'windows', remoteName: '', shell: 'powershell' }),
     snapshot: async () => ({}),
     waitForRoot: async () => {},
     doctorCommand: () => 'Write-Output "custom-win-doctor"',
@@ -723,8 +741,182 @@ async function testDoctorAndExtensionWiring() {
   await chat.doctor()
 
   assert.deepEqual(ranCommands, ['Write-Output "custom-win-doctor"'])
+  assert.ok(posted.some((m) => m.type === 'end' && m.text.includes('AI 后端')))
+  assert.ok(posted.some((m) => m.type === 'end' && m.text.includes('shell=powershell')))
   assert.ok(posted.some((m) => m.type === 'end' && m.text.includes('终端退出码 0')))
-  console.log('[PASS] Extension /doctor wiring with remote.doctorCommand')
+  console.log('[PASS] Extension /doctor wiring with provider + targetInfo + doctorCommand')
+}
+
+async function testPhase2DualBackendAndCapabilities() {
+  const { Checkpoints } = require('./local/checkpoints')
+  const { createRelayClient } = require('./local/relay')
+
+  // 1. Per-session history persistence & legacy default to 'codex'
+  const store = new Map()
+  const state = {
+    get: (k, d) => (store.has(k) ? store.get(k) : d),
+    update: async (k, val) => store.set(k, val),
+  }
+  const ws = 'file:///e:/IT/Project/COdex_remote'
+  // Seed legacy row without provider
+  store.set(indexKey(ws), [{ workspace: ws, id: 'legacy-1', title: 'Legacy thread', time: 100 }])
+  const history = new History(state)
+  await history.remember(ws, 'agy-1', 'AGY thread', { model: 'gemini-4-neon' }, 'agy')
+  await history.remember(ws, 'codex-1', 'Codex thread', { model: 'gpt-5.4' }, 'codex')
+  const rows = history.list(ws)
+  assert.equal(rows.find((r) => r.id === 'agy-1').provider, 'agy')
+  assert.equal(rows.find((r) => r.id === 'codex-1').provider, 'codex')
+  assert.equal(rows.find((r) => r.id === 'legacy-1').provider, undefined)
+
+  const checkpoints = new Checkpoints(state)
+  const convos = checkpoints.conversations(ws, rows)
+  assert.equal(convos.find((c) => c.id === 'legacy-1').provider, 'codex')
+  assert.equal(convos.find((c) => c.id === 'agy-1').provider, 'agy')
+
+  // 2. Provider-aware relay routing & string JSON-RPC ID handling
+  let createdOpts = null
+  const stubProvider = {
+    id: 'test-agy-stub',
+    label: 'AGY Stub',
+    settingKey: 'agyPath',
+    capabilities: {
+      supportsDynamicTools: true,
+      supportsRemoteSSH: true,
+      supportsFork: true,
+      supportsSteer: false,
+      supportsGoals: false,
+      supportsReasoningEffort: true,
+      supportsFastTier: false,
+      supportsBackgroundRelay: true,
+      supportsImages: true,
+    },
+    createClient(opts) {
+      createdOpts = opts
+      return {
+        threadId: 'agy_thr_1',
+        turns: [],
+        label: 'Gemini Neon',
+        selection: { model: 'gemini-4-neon', effort: 'high' },
+        start: async () => 'agy_thr_1',
+        request: async () => ({}),
+        close() {},
+      }
+    },
+    listModels: async () => [{ id: 'gemini-4-neon', label: 'Gemini Neon', levels: ['medium', 'high'], default: 'high' }],
+    startTurn: async () => ({ turn: { id: 't1' } }),
+    interruptTurn: async () => ({}),
+    steerTurn: async () => { throw Error('should not be called when supportsSteer=false') },
+    setGoal: async () => { throw Error('should not be called when supportsGoals=false') },
+    getGoal: async () => { throw Error('should not be called when supportsGoals=false') },
+  }
+  registerProvider(stubProvider)
+  const relayCreated = createRelayClient(
+    { provider: 'test-agy-stub', exe: 'D:\\scoop\\shims\\agy.exe', node: process.execPath, promptContext: { workspaceLabel: 'Win' } },
+    tmp,
+    () => {},
+    async () => 'ok',
+  )
+  assert.equal(relayCreated.providerId, 'test-agy-stub')
+  assert.equal(createdOpts.config.inspect('agyPath').globalValue, 'D:\\scoop\\shims\\agy.exe')
+
+  // 3. Capability gating in Chat (!supportsSteer queues followup, !supportsFastTier omits serviceTier, !supportsGoals skips goal calls)
+  const uri = {
+    scheme: 'file',
+    authority: '',
+    path: '/e:/IT/Project/COdex_remote',
+    fsPath: 'E:\\IT\\Project\\COdex_remote',
+    toString: () => 'file:///e:/IT/Project/COdex_remote',
+  }
+  const vscodeMock = {
+    workspace: {
+      isTrusted: true,
+      workspaceFolders: [{ name: 'COdex_remote', uri }],
+      textDocuments: [],
+      getConfiguration: () => ({ get: (k, d) => d, inspect: () => null }),
+    },
+    window: { showWarningMessage: () => {}, showInformationMessage: () => {} },
+    env: {},
+    commands: { executeCommand: () => {} },
+  }
+  const origLoad = Module._load
+  Module._load = function (name, ...args) {
+    if (name === 'vscode') return vscodeMock
+    return origLoad.call(this, name, ...args)
+  }
+  let Chat, Sessions
+  try {
+    delete require.cache[require.resolve('./local/extension')]
+    delete require.cache[require.resolve('./local/sessions')]
+    Chat = require('./local/extension').Chat
+    Sessions = require('./local/sessions')
+  } finally {
+    Module._load = origLoad
+  }
+
+  const mem = () => {
+    const m = new Map()
+    return { get: (k, d) => (m.has(k) ? m.get(k) : d), update: async (k, val) => m.set(k, val) }
+  }
+  const ctx = { workspaceState: mem(), globalState: mem() }
+  const chat = new Chat(ctx)
+  const posted = []
+  chat.post = (type, text) => posted.push({ type, text })
+  chat.providerId = 'test-agy-stub'
+  chat.session = {
+    providerId: 'test-agy-stub',
+    provider: stubProvider,
+    threadId: 'agy_thr_1',
+    turn: 'turn_active',
+    catalog: [{ id: 'gemini-4-neon', label: 'Gemini Neon', levels: ['medium', 'high'], default: 'high', fastTier: 'priority' }],
+    client: { request: async () => ({}), selection: { model: 'gemini-4-neon', effort: 'high' } },
+  }
+  // selectModel omits serviceTier when supportsFastTier=false
+  await chat.receive({ type: 'selectModel', model: 'gemini-4-neon', effort: 'high', fast: true })
+  assert.equal(chat.session.options.serviceTier, undefined)
+  // answerQuestion queues follow-up cleanly instead of calling turn/steer when supportsSteer=false
+  chat.question = {
+    s: chat.session,
+    turn: 'turn_active',
+    data: { id: 'q1', options: [{ label: 'Proceed' }] },
+  }
+  await chat.answerQuestion({ id: 'q1', index: 0 })
+  assert.equal(chat.session.queuedFollowup, 'Proceed')
+  assert.ok(posted.some((p) => p.type === 'choiceSent' && p.text === 'Proceed'))
+
+  // 4. Sessions per-session provider switching (allowed on idle, blocked on started)
+  const sessions = new Sessions(ctx, Chat, () => '')
+  const t = sessions.active
+  assert.equal(t.provider, 'codex')
+  await sessions.receive({ type: 'setProvider', sessionId: t.id, provider: 'test-agy-stub' })
+  assert.equal(t.provider, 'test-agy-stub')
+  assert.equal(t.chat.providerId, 'test-agy-stub')
+  // Once started, setProvider is ignored (locked)
+  t.started = Date.now()
+  await sessions.receive({ type: 'setProvider', sessionId: t.id, provider: 'codex' })
+  assert.equal(t.provider, 'test-agy-stub')
+  // Creating a new chat with explicit provider override works
+  await sessions.receive({ type: 'new', sessionId: t.id, provider: 'codex' })
+  assert.equal(sessions.active.provider, 'codex')
+
+  // 5. String JSON-RPC request IDs in Client.respond
+  const stringIdReplies = []
+  const fakeClient = Object.create(Client.prototype)
+  fakeClient.tools = Client.buildTools()
+  fakeClient.threadId = 'thr_str'
+  fakeClient.queue = Promise.resolve()
+  fakeClient.event = () => {}
+  fakeClient.invoke = async () => 'string-id-ok'
+  fakeClient.send = (msg) => stringIdReplies.push(msg)
+  await fakeClient.respond({
+    id: 'agy-tool-42',
+    method: 'item/tool/call',
+    params: { threadId: 'thr_str', turnId: 't1', tool: 'remote_list', arguments: { path: '.' } },
+  })
+  assert.equal(stringIdReplies.length, 1)
+  assert.equal(stringIdReplies[0].id, 'agy-tool-42')
+  assert.equal(stringIdReplies[0].result.success, true)
+
+  console.log('[PASS] Phase 2 dual-backend per-session switching, history provider persistence, capability gating, relay routing & string IDs')
 }
 
 async function main() {
@@ -735,6 +927,7 @@ async function main() {
   await testWindowsNamedPipeRelayEndToEnd()
   await testLegacyMigrationAndHistory()
   await testDoctorAndExtensionWiring()
+  await testPhase2DualBackendAndCapabilities()
   console.log('\nALL win-host TESTS PASSED!')
 }
 

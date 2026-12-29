@@ -6,6 +6,7 @@ const project = require('./workspace')
 const { host } = require('./remote')
 const trees = require('./worktrees')
 const background = require('./background')
+const { getProvider, resolveProviderName } = require('./providers')
 
 const changes = new Set([
   'restore', 'redo', 'forkAfter', 'branch', 'retry', 'editSend',
@@ -63,11 +64,14 @@ class Sessions {
     this.active = this.create(project(v))
   }
   create(base, options = {}) {
+    const defaultProv = resolveProviderName(v.workspace.getConfiguration('remoteBridge'))
+    const provider = options.provider || defaultProv
     const t = {
       base,
       uri: options.uri || base,
       tree: options.tree,
       readonly: !!options.readonly,
+      provider,
       id: options.id || randomUUID(),
       title: options.title || '新对话',
       events: [],
@@ -77,6 +81,7 @@ class Sessions {
     t.emit = (type, text) => this.emit(t, type, text)
     t.refresh = () => this.refresh()
     t.chat = t.run(() => new this.Chat(this.ctx))
+    t.chat.providerId = provider
     t.chat.task = t
     t.chat.view = {
       get visible() {
@@ -125,6 +130,8 @@ class Sessions {
       id: t.id,
       events: t.events,
       started: t.started,
+      locked: Boolean(t.started || t.chat.session?.resumeId || t.chat.session?.points?.length),
+      provider: t.provider || t.chat.providerId || 'codex',
       busy: !!(t.queued || t.chat.busy),
       readonly: t.readonly,
       model: t.chat.session?.options || t.chat.session?.client?.selection,
@@ -149,6 +156,7 @@ class Sessions {
       running: !!running(t),
       queued: !!t.queued,
       started: t.started,
+      provider: t.provider || t.chat.providerId || 'codex',
       tree: !!t.tree,
       readonly: t.readonly,
       project: projectBasename(t.uri),
@@ -377,9 +385,37 @@ class Sessions {
       )
     }
     if (m.type === 'switchProject') return this.switchProject()
+    if (m.type === 'setProvider') {
+      if (
+        t.started ||
+        t.chat.busy ||
+        t.chat.switching ||
+        t.queued ||
+        t.chat.session?.resumeId ||
+        t.chat.session?.points?.length
+      )
+        return
+      const next = getProvider(m.provider)
+      if (t.chat.session) t.run(() => t.chat.close())
+      t.provider = next.id
+      t.chat.providerId = next.id
+      t.nextOptions = undefined
+      t.run(() => {
+        t.chat.publishProvider?.()
+        t.chat.post('model', '默认模型')
+        t.chat.post('fastMode', false)
+      })
+      this.refresh()
+      return
+    }
     if (m.type === 'new')
       return this.select(
-        this.create(t.base, { uri: t.uri, tree: t.tree, readonly: m.readonly }),
+        this.create(t.base, {
+          uri: t.uri,
+          tree: t.tree,
+          readonly: m.readonly,
+          provider: m.provider || t.provider,
+        }),
       )
     if (m.type === 'worktree') return trees.action(this, t)
     if (m.type === 'recent' && m.id) {
@@ -387,7 +423,12 @@ class Sessions {
       if (prev) return this.select(prev)
       const row = t.chat.rows(t.uri?.toString()).find((r) => r.id === m.id)
       if (!row) return
-      const next = this.create(t.base, { uri: t.uri, tree: t.tree, title: row.title })
+      const next = this.create(t.base, {
+        uri: t.uri,
+        tree: t.tree,
+        title: row.title,
+        provider: row.provider || 'codex',
+      })
       next.opening = row.id
       this.select(next)
       try {
