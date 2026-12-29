@@ -1,0 +1,110 @@
+{
+  "name": "codex-remote-bridge",
+  "displayName": "Codex Remote",
+  "publisher": "local-dev",
+  "description": "Local Codex chat for Linux local and Remote SSH projects.",
+  "version": "0.13.1",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "main": "./extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:remoteBridge.chat",
+    "onView:remoteBridge.drop"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "remoteBridge",
+          "title": "Codex Remote",
+          "icon": "icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "remoteBridge": [
+        {
+          "id": "remoteBridge.chat",
+          "name": "项目开发",
+          "type": "webview",
+          "initialSize": 10
+        },
+        {
+          "id": "remoteBridge.drop",
+          "name": "引用文件和文件夹",
+          "initialSize": 1
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Codex Remote",
+      "properties": {
+        "remoteBridge.maxParallel": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 12,
+          "scope": "machine",
+          "description": "每个窗口同时运行的最大任务数。超出的提问将排队。"
+        },
+        "remoteBridge.background": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "让正在生成的 Codex 会话在窗口关闭后继续运行，等待重新连接最多 24 小时。下次新建会话生效。"
+        },
+        "remoteBridge.checkpoints": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "每轮在项目所在机器的用户目录保存源码快照，用于恢复对话和代码。"
+        },
+        "remoteBridge.codexPath": {
+          "type": "string",
+          "default": "codex",
+          "scope": "machine",
+          "description": "本机 Codex 可执行文件路径"
+        },
+        "remoteBridge.nodePath": {
+          "type": "string",
+          "default": "node",
+          "scope": "machine",
+          "description": "本机 Node.js 可执行文件路径"
+        },
+        "remoteBridge.incrementalSnapshots": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "根据文件元数据复用未变化的快照，每 20 次扫描完整读取一次。时间戳精度较低或网络挂载的项目建议关闭。"
+        },
+        "remoteBridge.snapshotLimitMiB": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "scope": "machine",
+          "description": "每个项目创建快照时的对象容量上限（MiB）。0 表示不限。超出后停止保存新对象，已有记录不会被自动删除。恢复操作不受此限制。"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "remoteBridge.switchProject",
+        "title": "Codex Remote: 切换项目"
+      },
+      {
+        "command": "remoteBridge.manageCheckpoints",
+        "title": "Codex Remote: 管理检查点"
+      }
+    ]
+  }
+}

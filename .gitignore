@@ -1,0 +1,6 @@
+/legacy/
+dist/
+node_modules/
+__pycache__/
+*.vsix
+.env
