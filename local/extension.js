@@ -17,6 +17,11 @@ const { Checkpoints, plan } = require('./checkpoints')
 const remoteMod = require('./remote')
 const { remote, host, snapshot, waitForRoot } = remoteMod
 const { History, transcript, generatedImage } = require('./history')
+const { isOrchestrationTool } = require('./orchestrator')
+const {
+  getCachedModels,
+  setCachedModels,
+} = require('./model-config')
 
 function uriKey(u) {
   if (!u) return ''
@@ -363,16 +368,19 @@ class Chat {
     if (m.type === 'model' && !this.busy) this.pickModel()
     if (m.type === 'selectModel' && !this.busy) {
       const s = this.session
-      const item = s?.catalog?.find((x) => x.id === m.model)
+      const provider = s?.provider || this.activeProvider()
+      const catalog = s?.catalog || getCachedModels(this.state, provider.id)
+      const item = catalog?.find((x) => x.id === m.model)
       if (!item || !item.levels.includes(m.effort)) return
-      const provider = s.provider || this.activeProvider()
-      s.options = {
+      const selected = {
         model: item.id,
         effort: m.effort,
         ...(provider.capabilities.supportsFastTier
           ? { serviceTier: m.fast === true && item.fastTier ? item.fastTier : 'default' }
           : {}),
       }
+      if (s) s.options = selected
+      else if (this.task) this.task.nextOptions = selected
     }
     if (m.type === 'suggest' && !this.busy)
       drop.choices(v, m.query).then(
@@ -484,6 +492,24 @@ class Chat {
   async pickModel() {
     if (!projectUri(v))
       return this.post('error', '请先打开可信的本机或 SSH 项目')
+    const activeProv = this.session?.provider || this.activeProvider()
+    const cached = this.session?.catalog || getCachedModels(this.state, activeProv.id)
+    if (Array.isArray(cached) && cached.length) {
+      const cfg = v.workspace.getConfiguration('remoteBridge')
+      const fallbackCurrent = {
+        model: String(cfg.get(activeProv.id + 'Model', '') || '').trim() || undefined,
+        effort: String(cfg.get(activeProv.id + 'Effort', '') || '').trim() || undefined,
+      }
+      this.post('catalog', {
+        items: cached,
+        current:
+          this.session?.options ||
+          this.session?.client?.selection ||
+          this.task?.nextOptions ||
+          fallbackCurrent,
+      })
+      return
+    }
     this.busy = true
     this.post('loading', '正在读取模型…')
     let s = this.session
@@ -500,6 +526,7 @@ class Chat {
         const items = await provider.listModels(s.client)
         if (this.session !== s) return
         s.catalog = items
+        setCachedModels(this.state, provider.id, items)
       }
       if (!s.catalog.length) throw Error((s.provider?.label || 'AI') + ' 未返回可选模型')
       this.post('catalog', {
@@ -992,7 +1019,13 @@ class Chat {
     const cfg = v.workspace.getConfiguration('remoteBridge')
     const provider = (s.provider = this.activeProvider(s.providerId))
     s.providerId = provider.id
-    const promptContext = getPromptContext(uri)
+    const basePromptContext = getPromptContext(uri)
+    const orchestrationEnabled = Boolean(
+      this.task?.manager?.orchestrator?.isEnabledForTask(this.task),
+    )
+    const promptContext = orchestrationEnabled
+      ? { ...(basePromptContext || {}), orchestration: true }
+      : basePromptContext
     const invoke = async (name, args, turn, authorize) => {
       await waitForRoot(this.task,()=>this.session===s && !s.cancelled && s.turn===turn)
       if (
@@ -1004,6 +1037,19 @@ class Chat {
         !v.workspace.isTrusted
       )
         throw Error('会话无效')
+      if (isOrchestrationTool(name)) {
+        if (!this.task?.manager?.orchestrator) {
+          throw Error('当前会话未启用多 Agent 编排器')
+        }
+        return track(
+          { name, args, id: randomUUID(), workspace: info.workspace },
+          () => this.task.manager.orchestrator.invoke(this.task, name, args),
+          (update) => {
+            if (this.session === s && turn === s.turn)
+              this.post('trace', update)
+          },
+        )
+      }
       const id = randomUUID()
       s.job = id
       try {
@@ -1263,6 +1309,18 @@ class Chat {
     }
     this.clearQuestion()
     if (!images.length && text.trim() === '/doctor') return this.doctor()
+    if (!images.length && /^\/arena(?:\s+|$)/.test(text.trim())) {
+      const prompt = text.trim().replace(/^\/arena\s*/, '')
+      if (this.task?.manager?.arena) {
+        return this.task.manager.arena.start(this.task, { prompt })
+      }
+    }
+    if (!images.length && /^\/team(?:\s+|$)/.test(text.trim())) {
+      const rest = text.trim().replace(/^\/team\s*/, '')
+      if (this.task?.manager?.arena) {
+        return this.task.manager.arena.startTeam(this.task, rest)
+      }
+    }
     this.busy = true
     this.clearRestore()
     snippets = Array.isArray(snippets) ? snippets.filter(r=>r && typeof r.path==='string' &&
@@ -1292,9 +1350,51 @@ class Chat {
       )
         throw Error('项目已变更')
       s.cancelled = false
+      const prov = s.provider || this.activeProvider()
+      let pendingOpts = null
       if (this.task?.nextOptions) {
-        s.options=this.task.nextOptions
+        pendingOpts = { ...this.task.nextOptions }
         delete this.task.nextOptions
+      } else if (!s.options) {
+        const cfgForModel = v.workspace.getConfiguration('remoteBridge')
+        const cfgModel = String(cfgForModel.get(prov.id + 'Model', '') || '').trim()
+        const cfgEffort = String(cfgForModel.get(prov.id + 'Effort', '') || '').trim()
+        if (cfgModel || cfgEffort) {
+          pendingOpts = {
+            ...(cfgModel ? { model: cfgModel } : {}),
+            ...(cfgEffort ? { effort: cfgEffort } : {}),
+          }
+        }
+      }
+      if (pendingOpts) {
+        if (pendingOpts.model && typeof prov.listModels === 'function') {
+          try {
+            if (!s.catalog) s.catalog = await prov.listModels(s.client)
+            const matched = s.catalog?.find((item) => item.id === pendingOpts.model)
+            if (!matched) {
+              delete pendingOpts.model
+              if (pendingOpts.effort && s.client?.selection?.model) {
+                const defItem = s.catalog?.find((item) => item.id === s.client.selection.model)
+                if (defItem && !defItem.levels.includes(pendingOpts.effort)) delete pendingOpts.effort
+              }
+            } else if (pendingOpts.effort && !matched.levels.includes(pendingOpts.effort)) {
+              pendingOpts.effort = matched.default || undefined
+            }
+          } catch {
+            // If model catalog cannot be queried, drop unverified override to avoid provider rejection.
+            delete pendingOpts.model
+          }
+        }
+        if (pendingOpts.model || pendingOpts.effort || pendingOpts.serviceTier) {
+          s.options = {
+            ...(s.client?.selection || {}),
+            ...pendingOpts,
+          }
+          this.post(
+            'model',
+            [s.options.model, s.options.effort].filter(Boolean).join(' · ') || s.client?.label || '默认模型',
+          )
+        }
       }
       s.taskMode = taskMode
       s.promptLabel = text.trim().split('\n')[0].slice(0,80)
@@ -1389,11 +1489,35 @@ exports.activate = async (ctx) => {
   }
   require('./remote').activate(ctx)
   const Sessions = require('./sessions')
+  const { ArenaManager } = require('./arena')
+  const { DashboardManager } = require('./dashboard')
+  const {
+    configureModels,
+    configureProviderDefault,
+    configureRolePresets,
+    prefetchModels,
+  } = require('./model-config')
   const manager = new Sessions(ctx, Chat, page)
+  manager.arena = new ArenaManager(manager)
+  manager.dashboard = new DashboardManager(ctx, manager)
   drop.install(v, ctx, manager)
   ctx.subscriptions.push(
     v.commands.registerCommand('remoteBridge.switchProject', () => manager.switchProject()),
     v.commands.registerCommand('remoteBridge.manageCheckpoints', () => manager.exclusive(manager.active, manage)),
+    v.commands.registerCommand('remoteBridge.openDashboard', () => manager.dashboard.open()),
+    v.commands.registerCommand('remoteBridge.startArena', (prompt, verifyCommand) =>
+      manager.arena.start(manager.active, { prompt, verifyCommand }),
+    ),
+    v.commands.registerCommand('remoteBridge.configureModels', () => configureModels(manager)),
+    v.commands.registerCommand('remoteBridge.configureCodexModel', () =>
+      configureProviderDefault('codex', manager),
+    ),
+    v.commands.registerCommand('remoteBridge.configureAgyModel', () =>
+      configureProviderDefault('agy', manager),
+    ),
+    v.commands.registerCommand('remoteBridge.configureRolePresets', () =>
+      configureRolePresets(manager),
+    ),
     v.window.registerWebviewViewProvider('remoteBridge.chat', manager, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
@@ -1401,7 +1525,9 @@ exports.activate = async (ctx) => {
     v.workspace.onDidChangeConfiguration?.(e=>{
       if (e.affectsConfiguration('remoteBridge.maxParallel')) manager.refresh()
     }) || {dispose(){} },
+    { dispose: () => manager.dashboard.dispose() },
     { dispose: () => manager.dispose() },
   )
   await manager.restore()
+  prefetchModels(ctx, manager)
 }

@@ -3,7 +3,7 @@
   "displayName": "Codex & AGY Remote Bridge",
   "publisher": "local-dev",
   "description": "Windows / Linux / macOS 本机与 Remote SSH / WSL 的 Codex & AGY 协作桥接扩展。",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -63,6 +63,100 @@
           "scope": "machine",
           "description": "新对话默认使用的 AI 后端提供者（支持 codex 与 agy，也可在聊天面板顶部随时切换）。"
         },
+        "remoteBridge.codexModel": {
+          "type": "string",
+          "enum": [
+            "",
+            "gpt-6.3-astra",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
+            "gpt-6.1-terra",
+            "gpt-6.1-sol",
+            "gpt-6-astra",
+            "gpt-6-sol",
+            "gpt-6-luna",
+            "gpt-5.6-luna"
+          ],
+          "enumDescriptions": [
+            "沿用本机 ~/.codex/config.toml 默认配置",
+            "GPT-6.3-Astra（推荐旗舰）",
+            "GPT-6.2-Astra",
+            "GPT-6.2-Sol",
+            "GPT-6.1 Terra",
+            "GPT-6.1-Sol",
+            "GPT-6-Astra",
+            "GPT-6-Sol",
+            "GPT-6-Luna",
+            "GPT-5.6-Luna"
+          ],
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "可选：Codex 引擎默认使用的模型 ID（留空沿用 `~/.codex/config.toml`）。若需使用列表外的新模型，可[点击实时拉取并选择](command:remoteBridge.configureCodexModel)。"
+        },
+        "remoteBridge.codexEffort": {
+          "type": "string",
+          "enum": [
+            "",
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "default": "",
+          "scope": "machine",
+          "description": "可选：Codex 引擎默认推理强度（留空沿用默认）。"
+        },
+        "remoteBridge.agyModel": {
+          "type": "string",
+          "enum": [
+            "",
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-4-helium",
+            "gemini-4-hydrogen",
+            "gemini-3-pro",
+            "gemini-3-flash",
+            "claude-sonnet-4-6",
+            "claude-opus-4-6"
+          ],
+          "enumDescriptions": [
+            "沿用本机 AGY 默认配置",
+            "Gemini Neon",
+            "Gemini Carbon",
+            "Gemini Helium",
+            "Gemini Hydrogen",
+            "Gemini 3 Pro",
+            "Gemini 3 Flash",
+            "Claude Sonnet 4.6",
+            "Claude Opus 4.6"
+          ],
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "可选：AGY (Antigravity) 引擎默认使用的模型 ID（留空沿用默认）。若需使用列表外的新模型，可[点击实时拉取并选择](command:remoteBridge.configureAgyModel)。"
+        },
+        "remoteBridge.agyEffort": {
+          "type": "string",
+          "enum": [
+            "",
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "default": "",
+          "scope": "machine",
+          "description": "可选：AGY 引擎默认推理强度（留空沿用默认）。"
+        },
+        "remoteBridge.agentRolePresets": {
+          "type": "object",
+          "default": {},
+          "scope": "machine",
+          "markdownDescription": "可选：按子 Agent 角色（`researcher` / `coder` / `reviewer` / `tester`）配置默认引擎、模型、推理强度、工作区隔离（`isolation`: `shared` / `worktree`）与执行权限（`runtimeMode`: `inherit` / `ask` / `auto` / `full`，不可高于父会话）。[点击打开角色模型下拉选择器](command:remoteBridge.configureRolePresets)"
+        },
         "remoteBridge.maxParallel": {
           "type": "integer",
           "default": 3,
@@ -70,6 +164,28 @@
           "maximum": 12,
           "scope": "machine",
           "description": "每个窗口同时运行的最大任务数。超出的提问将排队。"
+        },
+        "remoteBridge.enableOrchestration": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "启用跨引擎多 Agent 自主编排工具（agent_spawn / agent_wait / agent_message / agent_stop / agent_review / agent_board_*），允许 Codex 与 AGY 互相派活与对抗审查。"
+        },
+        "remoteBridge.maxAgentDepth": {
+          "type": "integer",
+          "default": 2,
+          "minimum": 0,
+          "maximum": 5,
+          "scope": "machine",
+          "description": "多 Agent 自主派生的最大递归深度（0 表示禁用自主派生，默认 2）。"
+        },
+        "remoteBridge.maxSubagentsPerTask": {
+          "type": "integer",
+          "default": 6,
+          "minimum": 1,
+          "maximum": 20,
+          "scope": "machine",
+          "description": "单个编排组允许派生的最大子 Agent 总数（默认 6）。"
         },
         "remoteBridge.background": {
           "type": "boolean",
@@ -144,6 +260,30 @@
       {
         "command": "remoteBridge.manageCheckpoints",
         "title": "Codex & AGY Remote: 管理检查点"
+      },
+      {
+        "command": "remoteBridge.openDashboard",
+        "title": "Codex & AGY Remote: 打开多 Agent 指挥台"
+      },
+      {
+        "command": "remoteBridge.startArena",
+        "title": "Codex & AGY Remote: 启动多模型 Arena 竞速"
+      },
+      {
+        "command": "remoteBridge.configureModels",
+        "title": "Codex & AGY Remote: 配置默认模型与角色预设"
+      },
+      {
+        "command": "remoteBridge.configureCodexModel",
+        "title": "Codex & AGY Remote: 选择 Codex 默认模型"
+      },
+      {
+        "command": "remoteBridge.configureAgyModel",
+        "title": "Codex & AGY Remote: 选择 AGY 默认模型"
+      },
+      {
+        "command": "remoteBridge.configureRolePresets",
+        "title": "Codex & AGY Remote: 配置子 Agent 角色模型预设"
       }
     ]
   }

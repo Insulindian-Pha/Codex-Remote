@@ -7,7 +7,7 @@ const CAPABILITIES = Object.freeze({
   supportsRemoteSSH: true,
   supportsFork: true,
   supportsSteer: false,
-  supportsGoals: false,
+  supportsGoals: true,
   supportsReasoningEffort: true,
   supportsFastTier: false,
   supportsBackgroundRelay: true,
@@ -138,12 +138,16 @@ class AgyProvider {
     return r.thread.turns
   }
 
-  getGoal() {
-    return Promise.resolve({ goal: null, supported: false })
+  getGoal(client, threadId) {
+    if (!client?.request) return Promise.resolve({ goal: null, supported: true })
+    return client.request('thread/goal/get', { threadId })
   }
 
-  setGoal() {
-    return Promise.resolve({ goal: null, supported: false })
+  setGoal(client, { threadId, status, objective } = {}) {
+    if (!client?.request) return Promise.resolve({ goal: null, supported: true })
+    const params = { threadId, origin: 'user', status }
+    if (objective !== undefined) params.objective = objective
+    return client.request('thread/goal/set', params)
   }
 }
 
