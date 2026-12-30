@@ -1,9 +1,9 @@
 {
-  "name": "codex-remote-bridge",
-  "displayName": "Codex Remote",
+  "name": "codex-agy-remote-bridge",
+  "displayName": "Codex & AGY Remote Bridge",
   "publisher": "local-dev",
-  "description": "Local Codex chat for Linux local and Remote SSH projects.",
-  "version": "0.13.1",
+  "description": "Windows / Linux / macOS 本机与 Remote SSH / WSL 的 Codex & AGY 协作桥接扩展。",
+  "version": "0.14.0",
   "engines": {
     "vscode": "^1.95.0"
   },
@@ -26,7 +26,7 @@
       "activitybar": [
         {
           "id": "remoteBridge",
-          "title": "Codex Remote",
+          "title": "Codex & AGY Remote",
           "icon": "icon.svg"
         }
       ]
@@ -47,8 +47,22 @@
       ]
     },
     "configuration": {
-      "title": "Codex Remote",
+      "title": "Codex & AGY Remote Bridge",
       "properties": {
+        "remoteBridge.provider": {
+          "type": "string",
+          "enum": [
+            "codex",
+            "agy"
+          ],
+          "enumDescriptions": [
+            "OpenAI Codex App Server（本机 CLI / Windows MSIX）",
+            "Antigravity CLI（本机 agy acp --stdio + 内置 HTTP MCP 桥接）"
+          ],
+          "default": "codex",
+          "scope": "machine",
+          "description": "新对话默认使用的 AI 后端提供者（支持 codex 与 agy，也可在聊天面板顶部随时切换）。"
+        },
         "remoteBridge.maxParallel": {
           "type": "integer",
           "default": 3,
@@ -59,9 +73,29 @@
         },
         "remoteBridge.background": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "scope": "machine",
-          "description": "让正在生成的 Codex 会话在窗口关闭后继续运行，等待重新连接最多 24 小时。下次新建会话生效。"
+          "description": "让正在生成的会话在窗口关闭后继续在后台运行（Windows 使用命名管道，Linux/macOS 使用 Unix Socket），等待重新连接最多 24 小时。默认关闭（直连模式），下次新建会话生效。"
+        },
+        "remoteBridge.windowsShell": {
+          "type": "string",
+          "enum": [
+            "powershell",
+            "git-bash"
+          ],
+          "enumDescriptions": [
+            "Windows PowerShell / PowerShell 7（默认，兼容所有 Windows 本机与 SSH 目标）",
+            "Git Bash（使用本机或目标机器的 bash.exe）"
+          ],
+          "default": "powershell",
+          "scope": "machine",
+          "description": "Windows 目标工作区执行命令时使用的 Shell（默认 powershell，可选 git-bash）。"
+        },
+        "remoteBridge.gitBashPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "可选：手动指定 Git Bash 的 bash.exe 完整路径（留空时自动检测）。"
         },
         "remoteBridge.checkpoints": {
           "type": "boolean",
@@ -73,7 +107,13 @@
           "type": "string",
           "default": "codex",
           "scope": "machine",
-          "description": "本机 Codex 可执行文件路径"
+          "description": "本机 Codex 可执行文件路径（Windows 保持默认或留空时自动检测 PATH 与 MSIX 内置版）"
+        },
+        "remoteBridge.agyPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "可选：本机 Antigravity CLI（agy / antigravity-cli）可执行文件路径（留空时自动检测 PATH 与 Scoop 安装路径）。"
         },
         "remoteBridge.nodePath": {
           "type": "string",
@@ -99,11 +139,11 @@
     "commands": [
       {
         "command": "remoteBridge.switchProject",
-        "title": "Codex Remote: 切换项目"
+        "title": "Codex & AGY Remote: 切换项目"
       },
       {
         "command": "remoteBridge.manageCheckpoints",
-        "title": "Codex Remote: 管理检查点"
+        "title": "Codex & AGY Remote: 管理检查点"
       }
     ]
   }

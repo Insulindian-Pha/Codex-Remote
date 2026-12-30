@@ -47,7 +47,13 @@ class Checkpoints {
     for (const row of rows) {
       const first = root(row, this.state)
       if (!visible.has(first.id))
-        visible.set(first.id, { ...row, rootId:first.id, title:first.title, members:[] })
+        visible.set(first.id, {
+          ...row,
+          rootId: first.id,
+          title: first.title,
+          provider: row.provider || first.provider || 'codex',
+          members: [],
+        })
       visible.get(first.id).members.push(row)
     }
     return [...visible.values()]
@@ -150,6 +156,7 @@ class Checkpoints {
     return this.state.update(key(s), { points: s.points, origin:s.origin, redo: s.redo, extras:s.extras, label:s.label, created:s.created })
   }
   async read(s, threadId = s.threadId) {
+    if (s.provider?.readThread) return s.provider.readThread(s.client, threadId)
     const r = await s.client.request('thread/read', {threadId, includeTurns:true})
     return r.thread.turns
   }
