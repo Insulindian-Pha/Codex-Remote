@@ -8,10 +8,36 @@ function clean(text) {
   return s.length > 48000 ? s.slice(0, 48000) + '\n… 输出已截断' : s
 }
 function describe(id, name, args = {}) {
+  let target = ''
+  if (name === 'agent_spawn') {
+    const parts = [
+      args?.role || 'agent',
+      args?.provider || 'same',
+      args?.isolation || args?.mode || 'shared',
+      args?.runtimeMode || 'inherit',
+    ]
+    const task = typeof args?.task === 'string' ? args.task.split('\n')[0].slice(0, 60) : ''
+    target = parts.join(' · ') + (task ? ' — ' + task : '')
+  } else if (name === 'agent_wait') {
+    const ids = Array.isArray(args?.agentIds) ? args.agentIds : []
+    target = `${args?.waitMode || 'all'} (${ids.length} agents)`
+  } else if (name === 'agent_message') {
+    target = String(args?.agentId || '').slice(0, 8) + ' · ' + String(args?.message || '').slice(0, 50)
+  } else if (name === 'agent_stop') {
+    target = String(args?.agentId || '').slice(0, 8)
+  } else if (name === 'agent_review') {
+    target = `${args?.target || 'current'} → ${args?.reviewer || 'other'}` + (args?.focus ? ' · ' + args.focus : '')
+  } else if (name === 'agent_board_post') {
+    target = `[${args?.category || 'note'}] ${args?.key || ''}`
+  } else if (name === 'agent_board_read') {
+    target = args?.category ? `category=${args.category}` : 'all'
+  } else {
+    target = String(args?.command ?? args?.path ?? args?.query ?? '')
+  }
   return {
     id,
     name,
-    target: String(args?.command ?? args?.path ?? args?.query ?? ''),
+    target,
   }
 }
 function result(name, value) {

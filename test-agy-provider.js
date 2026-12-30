@@ -646,7 +646,7 @@ async function runTests() {
         supportsRemoteSSH: true,
         supportsFork: true,
         supportsSteer: false,
-        supportsGoals: false,
+        supportsGoals: true,
         supportsReasoningEffort: true,
         supportsFastTier: false,
         supportsBackgroundRelay: true,
@@ -686,9 +686,9 @@ async function runTests() {
       const res2 = provider.resolveBinary(trustedVscode, { platform: 'win32' })
       assert.equal(res2.command, 'C:\\trusted\\antigravity-cli.exe')
 
-      // Goal & steer no-ops / rejections
-      assert.deepEqual(await provider.getGoal(), { goal: null, supported: false })
-      assert.deepEqual(await provider.setGoal(), { goal: null, supported: false })
+      // Goal & steer checks
+      assert.deepEqual(await provider.getGoal(), { goal: null, supported: true })
+      assert.deepEqual(await provider.setGoal(), { goal: null, supported: true })
       await assert.rejects(() => provider.steerTurn(), /不支持/)
     })
 
@@ -1067,6 +1067,65 @@ async function runTests() {
       const log = JSON.parse(fs.readFileSync(logPath, 'utf8'))
       assert.equal(log.closeCalls.length, 1)
       assert.equal(log.closeCalls[0].sessionId, thread.id)
+    })
+
+    await test('8. AGY Goal mode: setGoal/getGoal, autonomous multi-turn continuation & pause/complete', async () => {
+      AgyClient.clearTurnCache()
+      const logPath = path.join(tmpDir, 'log-t8.json')
+      const provider = new AgyProvider()
+      const events = []
+      const client = new AgyClient({
+        resolvedBinary: { command: process.execPath, argsPrefix: [fakeServerPath] },
+        env: { FAKE_ACP_LOG: logPath },
+        onEvent: (method, params) => events.push({ method, params }),
+        goalMaxIterations: 2,
+        goalContinuationDelayMs: 25,
+      })
+
+      try {
+        await client.start()
+        const { thread } = await client.request('thread/start', {})
+
+        const activeRes = await provider.setGoal(client, {
+          threadId: thread.id,
+          status: 'active',
+          objective: 'Ship goal mode for AGY',
+        })
+        assert.equal(activeRes.supported, true)
+        assert.equal(activeRes.goal.status, 'active')
+        assert.equal(activeRes.goal.objective, 'Ship goal mode for AGY')
+        assert.equal((await provider.getGoal(client, thread.id)).goal.status, 'active')
+
+        const pausedRes = await provider.setGoal(client, {
+          threadId: thread.id,
+          status: 'paused',
+        })
+        assert.equal(pausedRes.goal.status, 'paused')
+
+        // Reactivate and run a turn; with goalMaxIterations=2 it runs turn 1 + autonomous turn 2 then clears
+        await provider.setGoal(client, {
+          threadId: thread.id,
+          status: 'active',
+          objective: 'Ship goal mode for AGY',
+        })
+        await provider.startTurn(client, {
+          threadId: thread.id,
+          taskMode: 'goal',
+          input: [{ type: 'text', text: 'Start goal work', text_elements: [] }],
+        })
+
+        // Wait until thread/goal/cleared arrives
+        const deadline = Date.now() + 5000
+        while (Date.now() < deadline && !events.some((e) => e.method === 'thread/goal/cleared')) {
+          await new Promise((r) => setTimeout(r, 25))
+        }
+        assert.ok(events.some((e) => e.method === 'thread/goal/cleared'), 'Expected thread/goal/cleared')
+        const completedTurns = events.filter((e) => e.method === 'turn/completed')
+        assert.equal(completedTurns.length, 2, 'Expected 2 turns (initial + 1 autonomous continuation)')
+        assert.equal((await provider.getGoal(client, thread.id)).goal, null)
+      } finally {
+        await client.close()
+      }
     })
 
     console.log(`\nALL ${passed} AGY PROVIDER TESTS PASSED`)

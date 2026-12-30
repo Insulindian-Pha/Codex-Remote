@@ -7,6 +7,8 @@ const { host } = require('./remote')
 const trees = require('./worktrees')
 const background = require('./background')
 const { getProvider, resolveProviderName } = require('./providers')
+const { Blackboard } = require('./blackboard')
+const { Orchestrator } = require('./orchestrator')
 
 const changes = new Set([
   'restore', 'redo', 'forkAfter', 'branch', 'retry', 'editSend',
@@ -16,7 +18,7 @@ const transient = new Set([
   'historyList', 'recents', 'projectPicker', 'host', 'mode', 'directRestore',
   'file', 'pasteSource', 'suggestions', 'openAddPanel', 'catalog', 'treeData',
   'treeHistory', 'treeComparison', 'treeBlocks', 'treeExcerpt', 'treeError',
-  'question', 'approvalRequest', 'approvalClosed', 'usage', 'provider',
+  'question', 'approvalRequest', 'approvalClosed', 'usage', 'provider', 'followups',
 ])
 const running = (t) => t.lock || t.chat.busy || t.chat.switching || t.chat.session?.goalActive
 const { Operations, overlaps } = require('./operations')
@@ -45,6 +47,7 @@ function projectBasename(u) {
 function status(t) {
   if (t.chat.pendingApproval) return '等待审批'
   if (t.chat.question?.resolve) return '等待回答'
+  if (t.waitingForChild) return '等待子任务'
   if (t.writer) return '等待写入'
   if (t.offline) return '等待 SSH'
   if (t.queued) return '排队中'
@@ -61,19 +64,43 @@ class Sessions {
     this.queue = []
     this.operations = new Operations(this)
     this.background = new background.Registry(ctx)
+    this.blackboard = new Blackboard()
+    this.orchestrator = new Orchestrator(this)
+    this.dashboardListeners = new Set()
     this.active = this.create(project(v))
+  }
+  subscribeDashboard(fn) {
+    if (typeof fn !== 'function') return () => {}
+    this.dashboardListeners.add(fn)
+    return () => this.dashboardListeners.delete(fn)
+  }
+  notifyDashboard(kind, payload) {
+    for (const fn of this.dashboardListeners) {
+      try {
+        fn(kind, payload)
+      } catch {}
+    }
   }
   create(base, options = {}) {
     const defaultProv = resolveProviderName(v.workspace.getConfiguration('remoteBridge'))
     const provider = options.provider || defaultProv
+    const id = options.id || randomUUID()
     const t = {
       base,
       uri: options.uri || base,
       tree: options.tree,
       readonly: !!options.readonly,
       provider,
-      id: options.id || randomUUID(),
+      id,
       title: options.title || '新对话',
+      parentId: options.parentId || null,
+      rootId: options.rootId || (options.parentId ? options.parentId : id),
+      depth: Number.isInteger(options.depth) ? options.depth : 0,
+      role: options.role || null,
+      handoffFrom: options.handoffFrom || null,
+      arenaId: options.arenaId || null,
+      waitingForChild: false,
+      followups: [],
       events: [],
       manager: this,
     }
@@ -137,6 +164,8 @@ class Sessions {
       model: t.chat.session?.options || t.chat.session?.client?.selection,
     })
     t.run(() => t.chat.receive({ type: 'ready' }))
+    if (t.followups?.length)
+      this.post('followups', t.followups.map((f, i) => ({ index: i, text: f.text })))
     if (t.queued) this.post('loading', '已排队，等待并行名额或项目空闲…')
     this.publish()
   }
@@ -155,16 +184,31 @@ class Sessions {
       unread: !!t.unread,
       running: !!running(t),
       queued: !!t.queued,
+      waitingForChild: !!t.waitingForChild,
       started: t.started,
       provider: t.provider || t.chat.providerId || 'codex',
       tree: !!t.tree,
+      treeName: t.tree?.name || null,
+      isolation: t.tree ? 'worktree' : 'shared',
+      runtimeMode: t.readonly ? 'readonly' : t.chat?.mode || 'ask',
       readonly: t.readonly,
+      parentId: t.parentId || null,
+      rootId: t.rootId || t.id,
+      depth: t.depth || 0,
+      role: t.role || null,
+      handoffFrom: t.handoffFrom || null,
+      arenaId: t.arenaId || null,
+      followupsCount: t.followups?.length || 0,
+      pendingApproval: t.chat.pendingApproval?.data || null,
+      pendingQuestion: t.chat.question?.data || null,
+      usage: t.chat.session?.usage || null,
       project: projectBasename(t.uri),
       location: t.uri && host(t.uri) + ' · ' + displayPath(t.uri),
       thread: t.chat.currentHistoryId(),
       workspace: t.uri?.toString(),
     }))
     this.post('tasks', rows)
+    this.notifyDashboard('tasks', rows)
     if (this.view) {
       const count = rows.filter((r) => r.unread).length
       this.view.badge = count ? { value: count, tooltip: '未读对话' } : undefined
@@ -226,6 +270,7 @@ class Sessions {
       }
     }
     if (t === this.active) this.post(type, text)
+    this.notifyDashboard('event', { taskId: t.id, type, text })
     if (type === 'idle' && t.stopping && t.chat.session?.goalActive && !t.chat.busy)
       t.run(() => t.chat.receive({ type: 'pauseGoal' })).finally(() => this.refresh())
     if (type === 'approvalRequest' || (type === 'question' && t.chat.question?.resolve))
@@ -233,8 +278,15 @@ class Sessions {
     if (type === 'idle' && t.inTurn && !t.chat.busy) {
       t.inTurn = false
       t.images = null
-      this.notify(t, status(t))
-      if (this.active !== t) this.active.run(() => this.active.chat.showHome())
+      if (!t.stopping && t.followups?.length) {
+        const next = t.followups.shift()
+        this.publishFollowups(t)
+        this.enqueue(t, next)
+      } else {
+        this.orchestrator.onTaskSettled(t)
+        this.notify(t, status(t))
+        if (this.active !== t) this.active.run(() => this.active.chat.showHome())
+      }
     }
     if (!['delta', 'trace', 'usage'].includes(type)) this.refresh()
   }
@@ -282,13 +334,108 @@ class Sessions {
       this.background.saveQueue(this.queue)
     }
   }
+  publishFollowups(t) {
+    if (!t || t.removed) return
+    const items = (t.followups || []).map((f, i) => ({ index: i, text: f.text }))
+    if (t === this.active) this.post('followups', items)
+    this.refresh()
+  }
+  enqueueFollowup(t, m) {
+    if (!t || t.removed || typeof m?.text !== 'string' || !m.text.trim()) return
+    t.followups ??= []
+    t.followups.push({ ...m, type: 'ask', text: m.text.trim() })
+    this.publishFollowups(t)
+  }
+  removeFollowup(t, index) {
+    if (!t || !Array.isArray(t.followups) || index < 0 || index >= t.followups.length) return
+    t.followups.splice(index, 1)
+    this.publishFollowups(t)
+  }
+  async steerOrQueue(t, m) {
+    if (!t || t.removed || typeof m?.text !== 'string' || (!m.text.trim() && !m.images?.length))
+      return
+    if (!t.chat.busy && !t.queued && !t.lock && !t.chat.switching) {
+      return this.enqueue(t, m)
+    }
+    const s = t.chat.session
+    const provider = s?.provider || t.chat.activeProvider?.()
+    if (
+      m.steer === true &&
+      s?.turn &&
+      !s.cancelled &&
+      provider?.capabilities?.supportsSteer &&
+      m.text.trim()
+    ) {
+      try {
+        await provider.steerTurn(s.client, {
+          threadId: s.threadId,
+          expectedTurnId: s.turn,
+          text: m.text.trim(),
+        })
+        t.emit('user', '[插队引导] ' + m.text.trim())
+        return
+      } catch (e) {
+        t.emit('error', '插队引导失败，已转为排队：' + e.message)
+      }
+    }
+    this.enqueueFollowup(t, m)
+  }
+  async handoff(t, targetProviderId) {
+    if (!t || t.removed) return null
+    const currentProvider = t.provider || t.chat.providerId || 'codex'
+    const nextProvider = getProvider(
+      targetProviderId || (currentProvider === 'codex' ? 'agy' : 'codex'),
+    ).id
+    if (nextProvider === currentProvider) return t
+
+    // Build concise handoff context from recent transcript events
+    const lines = []
+    for (const ev of (t.events || []).slice(-30)) {
+      if (ev.type === 'user') lines.push('User: ' + String(ev.text || '').slice(0, 600))
+      else if (ev.type === 'taggedUser' || ev.type === 'resubmitted') {
+        const txt = typeof ev.text === 'string' ? ev.text : ev.text?.text || ''
+        if (txt) lines.push('User: ' + txt.slice(0, 600))
+      } else if (ev.type === 'end' && typeof ev.text === 'string' && ev.text.trim()) {
+        lines.push('Assistant: ' + ev.text.trim().slice(0, 1000))
+      } else if (ev.type === 'error' && typeof ev.text === 'string') {
+        lines.push('Error: ' + ev.text.slice(0, 300))
+      }
+    }
+    const summaryText = lines.slice(-10).join('\n\n')
+    const ops = (t.chat.session?.operations || []).map((o) => o.path).filter(Boolean)
+    const filesSection = ops.length ? '\nModified files: ' + [...new Set(ops)].join(', ') : ''
+    const handoffPrompt =
+      `[Cross-Engine Handoff from ${currentProvider} -> ${nextProvider}]\n` +
+      `Previous task title: ${t.title}${filesSection}\n\n` +
+      (summaryText ? 'Recent conversation summary:\n' + summaryText + '\n\n' : '') +
+      'Please review the context above and wait for or continue the user\'s next instruction.'
+
+    const next = this.create(t.base, {
+      uri: t.uri,
+      tree: t.tree,
+      readonly: t.readonly,
+      provider: nextProvider,
+      title: `[交接→${nextProvider}] ${t.title}`.slice(0, 80),
+      handoffFrom: t.id,
+      rootId: t.rootId || t.id,
+    })
+    if (!next.readonly && t.chat?.mode) {
+      next.chat.mode = t.chat.mode
+      next.chat.sessionFull = Boolean(t.chat.sessionFull)
+    }
+    this.select(next)
+    this.enqueue(next, { type: 'ask', text: handoffPrompt })
+    this.refresh()
+    return next
+  }
   drain() {
     this.operations.drain()
     if (this.closed || this.restoring || !this.queue.length) return
     const n = v.workspace.getConfiguration('remoteBridge').get('maxParallel', 3)
-    let slots =
-      (Number.isInteger(n) ? Math.min(12, Math.max(1, n)) : 3) -
-      [...this.tasks.values()].filter(running).length
+    const activeCount = [...this.tasks.values()].filter(
+      (t) => running(t) && !t.waitingForChild,
+    ).length
+    let slots = (Number.isInteger(n) ? Math.min(12, Math.max(1, n)) : 3) - activeCount
     for (const t of [...this.queue]) {
       if (slots <= 0 && !t.chat.session?.goalActive) continue
       const blockers = this.blockers(t)
@@ -328,9 +475,13 @@ class Sessions {
     if ((t.lock || t.chat.switching) && !t.chat.pendingApproval)
       return v.window.showWarningMessage('文件操作正在执行，请等待完成。')
     t.stopping = true
+    t.followups = []
+    this.publishFollowups(t)
+    await this.orchestrator.stopChildren(t)
     if (t.queued) {
       this.dequeue(t)
       t.emit('idle', '')
+      this.orchestrator.onTaskSettled(t)
     } else if (t.chat.busy) {
       await t.run(() => t.chat.receive({ type: 'stop' }))
     } else if (t.chat.session?.goalActive)
@@ -341,10 +492,13 @@ class Sessions {
     if (!t || t.removed) return
     if (t.queued) this.dequeue(t)
     t.removed = true
+    t.followups = []
+    this.orchestrator.onTaskSettled(t)
     this.operations.drain()
     this.tasks.delete(t.id)
     t.run(() => t.chat.close())
     this.post('forgot', t.id)
+    this.refresh()
   }
   async switchProject() {
     const options = project.folders(v).map(({ uri, name }) => ({
@@ -440,8 +594,17 @@ class Sessions {
     }
     if (m.type === 'ask') {
       if (!t.uri) return t.emit('error', '请先打开受信任的本机、WSL 或 SSH 项目文件夹')
+      if (t.chat.busy || t.queued) return this.steerOrQueue(t, m)
       return this.enqueue(t, m)
     }
+    if (m.type === 'removeFollowup') return this.removeFollowup(t, m.index)
+    if (m.type === 'handoff') return this.handoff(t, m.provider)
+    if (m.type === 'openDashboard')
+      return v.commands.executeCommand('remoteBridge.openDashboard')
+    if (m.type === 'configureModels')
+      return v.commands.executeCommand('remoteBridge.configureModels')
+    if (m.type === 'startArena')
+      return v.commands.executeCommand('remoteBridge.startArena', m.prompt, m.verifyCommand)
     if (t.queued && !['recent', 'copy', 'settings', 'mode'].includes(m.type)) return
     if (
       changes.has(m.type) ||

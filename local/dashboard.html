@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-NONCE'; script-src 'nonce-NONCE';">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex &amp; AGY 多 Agent 指挥台</title>
+<style nonce="NONCE">
+:root {
+  --bg: var(--vscode-editor-background, #1e1e1e);
+  --panel: var(--vscode-sideBar-background, #252526);
+  --border: var(--vscode-panel-border, #333);
+  --fg: var(--vscode-editor-foreground, #d4d4d4);
+  --muted: var(--vscode-descriptionForeground, #9aa0a6);
+  --accent: var(--vscode-button-background, #0e639c);
+  --accent-fg: var(--vscode-button-foreground, #fff);
+  --warn: var(--vscode-editorWarning-foreground, #cca700);
+  --err: var(--vscode-errorForeground, #f14c4c);
+  --ok: #3fb950;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--vscode-font-family, system-ui, sans-serif); overflow: hidden; }
+.app { display: grid; grid-template-rows: 46px 1fr; height: 100%; }
+.topbar { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.topbar h1 { font-size: 13px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+.pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); color: var(--muted); }
+.pill.codex { border-color: #3b82f6; color: #93c5fd; }
+.pill.agy { border-color: #a855f7; color: #d8b4fe; }
+.pill.running { border-color: var(--ok); color: var(--ok); }
+.pill.waiting { border-color: var(--warn); color: var(--warn); }
+.pill.err { border-color: var(--err); color: var(--err); }
+.spacer { flex: 1; }
+button { background: var(--accent); color: var(--accent-fg); border: 0; border-radius: 4px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+button.secondary { background: transparent; color: var(--fg); border: 1px solid var(--border); }
+button.danger { background: #7f1d1d; color: #fecaca; }
+button:hover { opacity: .9; }
+.grid { display: grid; grid-template-columns: 280px 1fr 310px; height: 100%; min-height: 0; }
+.col { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
+.col:last-child { border-right: 0; }
+.col-head { padding: 8px 12px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); border-bottom: 1px solid var(--border); background: var(--panel); display: flex; align-items: center; justify-content: space-between; }
+.scroll { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.agent-card { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; cursor: pointer; background: rgba(255,255,255,.02); }
+.agent-card.active { border-color: var(--accent); background: rgba(14,99,156,.14); }
+.agent-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.agent-title { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.agent-meta { font-size: 11px; color: var(--muted); margin-top: 4px; display: flex; gap: 8px; flex-wrap: wrap; }
+.agent-actions { margin-top: 6px; display: flex; gap: 6px; }
+.agent-actions button { padding: 2px 7px; font-size: 11px; }
+.panes { flex: 1; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; padding: 8px; min-height: 0; overflow: hidden; }
+.pane { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 6px; min-width: 0; min-height: 0; background: var(--panel); }
+.pane-head { padding: 8px 10px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 6px; }
+.pane-log { flex: 1; overflow: auto; padding: 10px; font-family: var(--vscode-editor-font-family, monospace); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.pane-foot { padding: 6px 8px; border-top: 1px solid var(--border); display: flex; gap: 6px; }
+.pane-foot input { flex: 1; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 4px 8px; font-size: 12px; }
+.ev { margin-bottom: 6px; padding: 4px 6px; border-radius: 4px; }
+.ev.user { background: rgba(59,130,246,.12); }
+.ev.trace { color: var(--muted); font-size: 11px; border-left: 2px solid var(--border); }
+.ev.error { color: var(--err); background: rgba(241,76,76,.1); }
+.inbox-card { border: 1px solid var(--warn); border-radius: 6px; padding: 8px 10px; background: rgba(204,167,0,.07); }
+.inbox-card h4 { margin: 0 0 4px; font-size: 12px; }
+.inbox-card pre { margin: 4px 0 8px; padding: 6px; background: var(--bg); border-radius: 4px; overflow: auto; max-height: 120px; font-size: 11px; }
+.board-item { border: 1px solid var(--border); border-radius: 5px; padding: 6px 8px; font-size: 12px; }
+.board-item .k { font-weight: 600; color: #93c5fd; }
+.arena-box { border-top: 1px solid var(--border); padding: 8px; max-height: 220px; overflow: auto; background: rgba(0,0,0,.15); }
+.arena-card { border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin-bottom: 6px; }
+.empty { color: var(--muted); text-align: center; padding: 24px 12px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <h1>Codex &amp; AGY 多 Agent 指挥台</h1>
+    <span class="pill" id="slotPill">槽位 0 / 3</span>
+    <span class="pill" id="countPill">0 个 Agent</span>
+    <div class="spacer"></div>
+    <button class="secondary" id="modelsBtn">⚙ 配置模型</button>
+    <button id="arenaBtn">⚡ 启动 Arena 竞速</button>
+    <button class="danger" id="stopAllBtn">停止全部</button>
+  </header>
+  <main class="grid">
+    <section class="col">
+      <div class="col-head"><span>层级 Agent 树</span><span id="treeCount"></span></div>
+      <div class="scroll" id="agentTree"></div>
+    </section>
+    <section class="col">
+      <div class="col-head"><span>分屏实时流（点击左侧固定，最多 3 路）</span></div>
+      <div class="panes" id="streamPanes"></div>
+      <div class="arena-box" id="arenaBox" style="display:none"></div>
+    </section>
+    <section class="col">
+      <div class="col-head"><span>统一审批与问答收件箱</span><span id="inboxCount">0</span></div>
+      <div class="scroll" id="inboxList" style="flex:1.1"></div>
+      <div class="col-head"><span>共享黑板 (Blackboard)</span></div>
+      <div class="scroll" id="boardList" style="flex:0.9"></div>
+    </section>
+  </main>
+</div>
+<script nonce="NONCE">
+const vscode = acquireVsCodeApi();
+const state = {
+  maxParallel: 3,
+  tasks: [],
+  pinned: [],
+  events: Object.create(null),
+  arenas: [],
+  blackboard: {},
+};
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+function renderTree() {
+  const host = document.getElementById('agentTree');
+  const activeCount = state.tasks.filter((t) => t.running && !t.waitingForChild).length;
+  document.getElementById('slotPill').textContent = `槽位 ${activeCount} / ${state.maxParallel}`;
+  document.getElementById('countPill').textContent = `${state.tasks.length} 个 Agent`;
+  document.getElementById('treeCount').textContent = `${state.tasks.length}`;
+
+  if (!state.tasks.length) {
+    host.innerHTML = '<div class="empty">暂无运行中的 Agent</div>';
+    return;
+  }
+
+  // Order parent -> children hierarchically
+  const byParent = new Map();
+  const known = new Set(state.tasks.map((t) => t.id));
+  for (const t of state.tasks) {
+    const pid = t.parentId && known.has(t.parentId) ? t.parentId : '__root__';
+    if (!byParent.has(pid)) byParent.set(pid, []);
+    byParent.get(pid).push(t);
+  }
+  const ordered = [];
+  function walk(pid, level) {
+    for (const t of byParent.get(pid) || []) {
+      ordered.push({ t, level });
+      walk(t.id, level + 1);
+    }
+  }
+  walk('__root__', 0);
+
+  host.innerHTML = ordered.map(({ t, level }) => {
+    const pinned = state.pinned.includes(t.id);
+    const stateCls = t.waitingForChild || t.pendingApproval || t.pendingQuestion ? 'waiting' : t.running ? 'running' : t.state === '有错误' ? 'err' : '';
+    const otherProv = t.provider === 'codex' ? 'agy' : 'codex';
+    return `
+      <div class="agent-card ${pinned ? 'active' : ''}" data-id="${esc(t.id)}" style="margin-left:${Math.min(level, 3) * 14}px">
+        <div class="agent-row">
+          <span class="pill ${esc(t.provider)}">${esc(t.provider)}</span>
+          ${t.role ? `<span class="pill">${esc(t.role)}</span>` : ''}
+          <span class="agent-title" title="${esc(t.title)}">${esc(t.title)}</span>
+        </div>
+        <div class="agent-meta">
+          <span class="pill ${stateCls}">${esc(t.state)}</span>
+          <span>${t.tree ? 'Worktree' : 'Shared'}</span>
+          <span>${esc(t.runtimeMode || (t.readonly ? 'readonly' : 'ask'))}</span>
+          ${t.followupsCount ? `<span>排队 ${t.followupsCount}</span>` : ''}
+        </div>
+        <div class="agent-actions">
+          <button class="secondary" data-act="pin" data-id="${esc(t.id)}">${pinned ? '取消分屏' : '分屏查看'}</button>
+          <button class="secondary" data-act="handoff" data-id="${esc(t.id)}" data-prov="${otherProv}">交接→${otherProv}</button>
+          ${t.running || t.queued ? `<button class="danger" data-act="stop" data-id="${esc(t.id)}">停止</button>` : ''}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function renderPanes() {
+  const host = document.getElementById('streamPanes');
+  const ids = state.pinned.filter((id) => state.tasks.some((t) => t.id === id));
+  if (!ids.length && state.tasks.length) {
+    const first = state.tasks.find((t) => t.active) || state.tasks[0];
+    if (first) ids.push(first.id);
+  }
+  if (!ids.length) {
+    host.innerHTML = '<div class="empty">点击左侧 Agent 卡片以分屏监控实时流</div>';
+    return;
+  }
+  host.innerHTML = ids.map((id) => {
+    const t = state.tasks.find((x) => x.id === id);
+    const evs = (state.events[id] || []).slice(-30);
+    const logHtml = evs.map((ev) => {
+      if (ev.type === 'user' || ev.type === 'taggedUser' || ev.type === 'resubmitted') {
+        const txt = typeof ev.text === 'string' ? ev.text : ev.text?.text || '';
+        return `<div class="ev user"><b>User:</b> ${esc(txt)}</div>`;
+      }
+      if (ev.type === 'delta' || ev.type === 'end') {
+        return `<div class="ev">${esc(ev.text)}</div>`;
+      }
+      if (ev.type === 'trace') {
+        const tr = ev.text || {};
+        return `<div class="ev trace">[${esc(tr.name)}] ${esc(tr.target || '')} (${esc(tr.state || '')})</div>`;
+      }
+      if (ev.type === 'error') {
+        return `<div class="ev error">${esc(ev.text)}</div>`;
+      }
+      return '';
+    }).join('') || '<div class="empty">等待输出…</div>';
+
+    return `
+      <div class="pane" data-pane="${esc(id)}">
+        <div class="pane-head">
+          <span class="pill ${esc(t?.provider || 'codex')}">${esc(t?.provider || 'codex')}</span>
+          <span class="agent-title">${esc(t?.title || id)}</span>
+          <span class="pill">${esc(t?.state || '')}</span>
+        </div>
+        <div class="pane-log">${logHtml}</div>
+        <div class="pane-foot">
+          <input type="text" placeholder="发送追问（运行中自动排队，Ctrl+Enter 插队）" data-input="${esc(id)}">
+          <button data-act="send" data-id="${esc(id)}">发送</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function renderInbox() {
+  const host = document.getElementById('inboxList');
+  const items = [];
+  for (const t of state.tasks) {
+    if (t.pendingApproval) {
+      items.push({ kind: 'approval', task: t, data: t.pendingApproval });
+    }
+    if (t.pendingQuestion) {
+      items.push({ kind: 'question', task: t, data: t.pendingQuestion });
+    }
+  }
+  document.getElementById('inboxCount').textContent = String(items.length);
+  if (!items.length) {
+    host.innerHTML = '<div class="empty">暂无待处理的审批或提问</div>';
+    return;
+  }
+  host.innerHTML = items.map((item) => {
+    if (item.kind === 'approval') {
+      const d = item.data;
+      return `
+        <div class="inbox-card">
+          <h4>审批 · ${esc(item.task.title)} (${esc(d.name || '')})</h4>
+          <pre>${esc(d.command || d.path || d.reason || JSON.stringify(d))}</pre>
+          <div class="agent-actions">
+            <button data-act="approve" data-task="${esc(item.task.id)}" data-aid="${esc(d.id)}">允许一次</button>
+            <button class="secondary" data-act="approve-similar" data-task="${esc(item.task.id)}" data-aid="${esc(d.id)}">允许类似</button>
+            <button class="danger" data-act="deny" data-task="${esc(item.task.id)}" data-aid="${esc(d.id)}">拒绝</button>
+          </div>
+        </div>`;
+    }
+    const q = item.data;
+    const opts = (q.options || []).map((o, idx) =>
+      `<button class="secondary" data-act="answer" data-task="${esc(item.task.id)}" data-qid="${esc(q.id)}" data-idx="${idx}">${esc(o.label || o)}</button>`
+    ).join('');
+    return `
+      <div class="inbox-card">
+        <h4>提问 · ${esc(item.task.title)}</h4>
+        <div>${esc(q.question || '')}</div>
+        <div class="agent-actions">${opts}</div>
+      </div>`;
+  }).join('');
+}
+
+function renderBoard() {
+  const host = document.getElementById('boardList');
+  const entries = [];
+  for (const [scope, list] of Object.entries(state.blackboard || {})) {
+    for (const e of list || []) entries.push({ scope, ...e });
+  }
+  if (!entries.length) {
+    host.innerHTML = '<div class="empty">黑板暂无共享条目（Agent 可通过 agent_board_post 写入）</div>';
+    return;
+  }
+  host.innerHTML = entries.slice(0, 30).map((e) => `
+    <div class="board-item">
+      <div class="k">[${esc(e.category)}] ${esc(e.key)}</div>
+      <div>${esc(e.content)}</div>
+    </div>`).join('');
+}
+
+function renderArenas() {
+  const box = document.getElementById('arenaBox');
+  if (!state.arenas.length) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = 'block';
+  box.innerHTML = state.arenas.map((a) => `
+    <div class="arena-card">
+      <div class="agent-row">
+        <strong>⚡ Arena: ${esc(a.prompt.slice(0, 70))}</strong>
+        <div class="spacer"></div>
+        <button class="secondary" data-act="arena-refresh" data-arena="${esc(a.id)}">刷新统计</button>
+        <button class="danger" data-act="arena-clean" data-arena="${esc(a.id)}">清理工作树</button>
+      </div>
+      <div class="agent-meta">
+        ${a.candidates.map((c) => `
+          <span class="pill ${esc(c.provider)}">
+            ${esc(c.provider)}: ${esc(c.state)}
+            ${c.stats ? ` (+${c.stats.insertions}/-${c.stats.deletions}, ${c.stats.files}f)` : ''}
+          </span>
+          <button class="secondary" data-act="arena-diff" data-arena="${esc(a.id)}" data-task="${esc(c.taskId)}">Diff</button>
+        `).join('')}
+      </div>
+    </div>`).join('');
+}
+
+function renderAll() {
+  renderTree();
+  renderPanes();
+  renderInbox();
+  renderBoard();
+  renderArenas();
+}
+
+document.getElementById('modelsBtn').addEventListener('click', () => {
+  vscode.postMessage({ type: 'configureModels' });
+});
+document.getElementById('arenaBtn').addEventListener('click', () => {
+  vscode.postMessage({ type: 'startArena' });
+});
+document.getElementById('stopAllBtn').addEventListener('click', () => {
+  vscode.postMessage({ type: 'stopAll' });
+});
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) {
+    const card = e.target.closest('.agent-card[data-id]');
+    if (card) vscode.postMessage({ type: 'selectTask', id: card.dataset.id });
+    return;
+  }
+  const act = btn.dataset.act;
+  if (act === 'pin') {
+    const id = btn.dataset.id;
+    const idx = state.pinned.indexOf(id);
+    if (idx >= 0) state.pinned.splice(idx, 1);
+    else {
+      if (state.pinned.length >= 3) state.pinned.shift();
+      state.pinned.push(id);
+    }
+    renderTree();
+    renderPanes();
+  } else if (act === 'stop') {
+    vscode.postMessage({ type: 'stopTask', id: btn.dataset.id });
+  } else if (act === 'handoff') {
+    vscode.postMessage({ type: 'handoff', id: btn.dataset.id, provider: btn.dataset.prov });
+  } else if (act === 'send') {
+    const input = document.querySelector(`input[data-input="${CSS.escape(btn.dataset.id)}"]`);
+    if (input && input.value.trim()) {
+      vscode.postMessage({ type: 'sendFollowup', id: btn.dataset.id, text: input.value.trim() });
+      input.value = '';
+    }
+  } else if (act === 'approve' || act === 'approve-similar' || act === 'deny') {
+    vscode.postMessage({
+      type: 'approvalDecision',
+      taskId: btn.dataset.task,
+      approvalId: btn.dataset.aid,
+      allowed: act !== 'deny',
+      similar: act === 'approve-similar',
+    });
+  } else if (act === 'answer') {
+    vscode.postMessage({
+      type: 'answerQuestion',
+      taskId: btn.dataset.task,
+      questionId: btn.dataset.qid,
+      index: Number(btn.dataset.idx),
+    });
+  } else if (act === 'arena-refresh') {
+    vscode.postMessage({ type: 'refreshArena', arenaId: btn.dataset.arena });
+  } else if (act === 'arena-diff') {
+    vscode.postMessage({ type: 'compareArena', arenaId: btn.dataset.arena, taskId: btn.dataset.task });
+  } else if (act === 'arena-clean') {
+    vscode.postMessage({ type: 'cleanupArena', arenaId: btn.dataset.arena });
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  const input = e.target.closest('input[data-input]');
+  if (!input || e.key !== 'Enter') return;
+  if (!input.value.trim()) return;
+  vscode.postMessage({
+    type: 'sendFollowup',
+    id: input.dataset.input,
+    text: input.value.trim(),
+    steer: e.ctrlKey || e.metaKey,
+  });
+  input.value = '';
+});
+
+window.addEventListener('message', (e) => {
+  const { type, data } = e.data || {};
+  if (type === 'init') {
+    state.maxParallel = data.maxParallel || 3;
+    state.events = data.snapshots || Object.create(null);
+    state.arenas = data.arenas || [];
+    state.blackboard = data.blackboard || {};
+    renderAll();
+  } else if (type === 'tasks') {
+    state.tasks = data || [];
+    renderTree();
+    renderPanes();
+    renderInbox();
+  } else if (type === 'arenas') {
+    state.arenas = data || [];
+    renderArenas();
+  } else if (type === 'blackboard') {
+    state.blackboard = data || {};
+    renderBoard();
+  } else if (type === 'event' && data?.taskId) {
+    const arr = (state.events[data.taskId] ??= []);
+    const last = arr[arr.length - 1];
+    if (data.type === 'delta' && last?.type === 'delta') last.text += data.text;
+    else arr.push({ type: data.type, text: data.text });
+    if (arr.length > 80) arr.splice(0, arr.length - 80);
+    if (state.pinned.includes(data.taskId) || (!state.pinned.length && state.tasks[0]?.id === data.taskId)) {
+      renderPanes();
+    }
+  }
+});
+
+vscode.postMessage({ type: 'ready' });
+</script>
+</body>
+</html>

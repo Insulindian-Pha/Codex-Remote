@@ -1,10 +1,11 @@
 'use strict'
 const http = require('node:http')
 const crypto = require('node:crypto')
+const { buildOrchestrationTools } = require('../orchestrator-tools')
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024 // 16 MiB
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25'
-const SERVER_VERSION = '0.14.0'
+const SERVER_VERSION = '0.15.0'
 
 function defaultRunDescription(project) {
   if (project?.scheme === 'file' && process.platform === 'win32') {
@@ -27,7 +28,7 @@ function buildRemoteTools(toolPromptContext, project) {
     ],
     ['run', runDescription, ['command']],
   ]
-  return specs.map(([name, description, required]) => ({
+  const tools = specs.map(([name, description, required]) => ({
     name: 'remote_' + name,
     description,
     inputSchema: {
@@ -51,6 +52,12 @@ function buildRemoteTools(toolPromptContext, project) {
       additionalProperties: false,
     },
   }))
+  if (toolPromptContext?.orchestration) {
+    for (const tool of buildOrchestrationTools()) {
+      tools.push(tool)
+    }
+  }
+  return tools
 }
 
 function safeTokenMatch(headerValue, expectedHeader) {

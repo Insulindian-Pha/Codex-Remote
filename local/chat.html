@@ -978,6 +978,12 @@
       #providerSwitch button { min-height:20px; padding:1px 7px; border-radius:99px; font-size:11px; color:var(--muted); }
       #providerSwitch button.active { background:var(--vscode-editor-background, #222); color:var(--fg); font-weight:600; box-shadow:0 1px 2px #0002; }
       .providerTag { font-style:normal; font-size:10px; line-height:1.4; padding:0 5px; border-radius:99px; background:var(--soft); color:var(--muted); flex:none; }
+      .roleBadge { font-style:normal; font-size:10px; line-height:1.3; padding:0 5px; border-radius:4px; border:1px solid var(--line); color:var(--muted); margin-right:4px; }
+      #followupQueue { display:flex; flex-direction:column; gap:4px; padding:4px 8px 0; }
+      #followupQueue[hidden] { display:none; }
+      .followupPill { display:flex; align-items:center; gap:6px; font-size:11px; padding:3px 7px; border-radius:6px; background:var(--soft); border:1px solid var(--line); color:var(--fg); }
+      .followupPill span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .followupPill button { padding:0 4px; font-size:11px; min-height:16px; color:var(--muted); }
     </style>
   </head>
   <body>
@@ -994,6 +1000,10 @@
         <button id="taskToggle" aria-controls="taskRows" aria-expanded="true"></button>
         <button id="readTask" title="新建只读分析对话，禁用写入和命令">＋只读</button>
         <button id="treeTask" title="创建 Git Worktree 或比较与合入改动">工作树 ▾</button>
+        <button id="handoffTask" title="将当前对话上下文一键交接给另一 AI 引擎（Codex ↔ AGY）">⇄交接</button>
+        <button id="arenaTask" title="启动多模型 Arena 竞速（Codex vs AGY 并行实现对比）">⚡Arena</button>
+        <button id="modelsTask" title="交互式选择并保存 Codex / AGY 默认模型与子 Agent 角色预设">⚙模型</button>
+        <button id="dashTask" title="在编辑区打开全屏多 Agent 指挥台">指挥台</button>
       </div>
       <div id="taskRows"></div>
     </section>
@@ -1074,6 +1084,7 @@
       <div id="context"></div>
       <div id="pictures"></div>
       <div id="pictureError" role="alert"></div>
+      <div id="followupQueue" hidden aria-label="待发送的追问队列"></div>
       <div id="prompt" contenteditable="plaintext-only" role="textbox" aria-multiline="true"
         aria-label="发送给 Codex"
         placeholder="随心提问，输入 @ 引用文件或文件夹"
@@ -2913,6 +2924,27 @@
       }
       q('#readTask').onclick = () => api.postMessage({type:'new',readonly:true})
       q('#treeTask').onclick = () => api.postMessage({type:'worktree'})
+      q('#handoffTask').onclick = () => api.postMessage({type:'handoff'})
+      q('#arenaTask').onclick = () => api.postMessage({type:'startArena'})
+      q('#modelsTask').onclick = () => api.postMessage({type:'configureModels'})
+      q('#dashTask').onclick = () => api.postMessage({type:'openDashboard'})
+      function renderFollowups(items) {
+        const host = q('#followupQueue')
+        host.replaceChildren()
+        if (!Array.isArray(items) || !items.length) {
+          host.hidden = true
+          return
+        }
+        host.hidden = false
+        for (const item of items) {
+          const pill = make('div', '', host)
+          pill.className = 'followupPill'
+          make('span', '排队追问: ' + item.text, pill)
+          const rm = make('button', '×', pill)
+          rm.title = '取消排队追问'
+          rm.onclick = () => api.postMessage({ type: 'removeFollowup', index: item.index })
+        }
+      }
       function taskList(rows) {
         q('#taskbar').hidden = false
         const list = q('#taskRows'), times = []
@@ -2921,9 +2953,25 @@
           (n?' · 运行 '+n:'')+(unread?' · 未读 '+unread:'')
         const scroll = list.scrollTop
         list.replaceChildren()
+        const knownIds = new Set(rows.map(r=>r.id))
+        const byParent = new Map()
         for (const r of rows) {
+          const pid = r.parentId && knownIds.has(r.parentId) ? r.parentId : '__root__'
+          if (!byParent.has(pid)) byParent.set(pid, [])
+          byParent.get(pid).push(r)
+        }
+        const ordered = []
+        const walk = (pid, depth) => {
+          for (const r of byParent.get(pid) || []) {
+            ordered.push({ r, depth })
+            walk(r.id, depth + 1)
+          }
+        }
+        walk('__root__', 0)
+        for (const { r, depth } of ordered) {
           const line = make('div','',list)
           if (r.active) line.className = 'current'
+          if (depth > 0) line.style.paddingLeft = Math.min(depth, 3) * 12 + 'px'
           const b = make('button','',line)
           b.className = 'openTask'
           b.title = r.title+' · '+r.location
@@ -2932,9 +2980,11 @@
             r.running ? 'live' : r.state==='有错误'?'failed':'')
           const caption = make('span','',b)
           caption.className = 'caption'
-          make('span',(r.unread?'● ':'')+r.title,caption).className = 'ellipsis'+(r.unread?' unread':'')
+          const titleText = (r.unread?'● ':'')+(r.role ? '['+r.role+'] ' : '')+r.title
+          make('span',titleText,caption).className = 'ellipsis'+(r.unread?' unread':'')
           const provPrefix = r.provider ? (r.provider === 'agy' ? 'AGY · ' : 'Codex · ') : ''
-          make('small',provPrefix+(r.readonly?'只读 · ':r.tree?'工作树 · ':'')+r.project,caption).className = 'ellipsis'
+          const extra = r.followupsCount ? ' · 排队'+r.followupsCount : ''
+          make('small',provPrefix+(r.readonly?'只读 · ':r.tree?'工作树 · ':'')+r.project+extra,caption).className = 'ellipsis'
           const state = make('small',r.state,b)
           if (r.started && r.state==='运行中') times.push(()=>{
             const secs = Math.max(0, Math.floor((Date.now()-r.started)/1000))
@@ -3006,6 +3056,7 @@
           return
         }
         if (type==='tasks') return taskList(text)
+        if (type==='followups') return renderFollowups(text)
         if (type==='conversation') return activateConversation(text)
         if (type==='forgot') {
           if (sessionId===text) sessionId = undefined
@@ -3311,7 +3362,20 @@
         }
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
           e.preventDefault()
-          if (!busy) q('#action').click()
+          if (!busy) {
+            q('#action').click()
+          } else {
+            const txt = promptText(true).trim()
+            if (txt) {
+              api.postMessage({
+                type: 'ask',
+                text: txt + (files.size ? refSuffix + JSON.stringify([...files]) : ''),
+                steer: e.ctrlKey || e.metaKey,
+              })
+              box.replaceChildren()
+              inputChanged()
+            }
+          }
         }
       }
       for (const id of ['fresh', 'settings'])
