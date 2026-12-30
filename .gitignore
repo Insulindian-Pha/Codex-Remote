@@ -1,6 +1,5 @@
 /legacy/
-dist/
+/dist/*
+!/dist/codex-remote-bridge-0.13.1.vsix
 node_modules/
-__pycache__/
-*.vsix
 .env
